@@ -1,0 +1,1347 @@
+{
+  "schemaVersion": "0.1.0",
+  "runLabel": "French Retail & Online Banking (Demo Preset)",
+  "country": "FR",
+  "startedAt": "2026-12-28T08:43:40.031Z",
+  "totalDurationMs": 7485,
+  "zeroKeyRun": true,
+  "sharedApiProbes": {
+    "metaGraphApi": {
+      "endpoint": "https://graph.facebook.com/v21.0/ads_archive",
+      "status": 500,
+      "latencyMs": 381,
+      "zeroKeyWorks": false,
+      "reason": "HTTP 500: {\"error\":{\"message\":\"An unknown error has occurred.\",\"type\":\"OAuthException\",\"code\":1,\"fbtrace_id\":\"As8LFJ07jEPfXMWtGeanvWg\"}}"
+    },
+    "tiktokAdLibApi": {
+      "endpoint": "https://open.tiktokapis.com/v2/research/adlib/ad/query/",
+      "status": 401,
+      "latencyMs": 330,
+      "zeroKeyWorks": false,
+      "reason": "HTTP 401: {\"data\":{},\"error\":{\"code\":\"access_token_invalid\",\"message\":\"The access token is invalid or not found in the request.\",\"log_id\":\"20261228084"
+    }
+  },
+  "dossiers": [
+    {
+      "brand": {
+        "domain": "boursobank.com",
+        "name": "BoursoBank",
+        "aliases": [
+          "Boursorama"
+        ],
+        "hintedOfferPaths": [
+          "/tarifs",
+          "/banque/tarifs"
+        ]
+      },
+      "durationMs": 1050,
+      "collectors": {
+        "fr_company_registry": {
+          "collectorId": "fr_company_registry",
+          "layer": 1,
+          "status": "ok",
+          "fetchedAt": "2026-12-28T08:43:40.743Z",
+          "latencyMs": 318,
+          "summary": "Matched BOURSORAMA (BOURSORAMA - BOURSORAMA BANQUE - BOURSOBANK) (SIREN 351058151, NAF 64.19Z)",
+          "data": {
+            "query": "BoursoBank",
+            "usedFallbackAlias": false,
+            "totalResults": 1,
+            "matchConfidence": "high",
+            "match": {
+              "siren": "351058151",
+              "siretSiege": "35105815100744",
+              "legalName": "BOURSORAMA",
+              "fullName": "BOURSORAMA (BOURSORAMA - BOURSORAMA BANQUE - BOURSOBANK)",
+              "active": true,
+              "legalFormCode": "5599",
+              "nafCode": "64.19Z",
+              "section": "K",
+              "category": "GE",
+              "headcountBracket": "42",
+              "headcountYear": "2024",
+              "createdAt": "1989-05-22",
+              "openEstablishments": 2,
+              "hqCity": "BOULOGNE-BILLANCOURT",
+              "hqPostalCode": "92100",
+              "latestFinanceYear": "2025",
+              "latestRevenueEur": 524601000,
+              "latestNetIncomeEur": 97423000
+            },
+            "otherCandidates": []
+          },
+          "warnings": [],
+          "links": [
+            {
+              "label": "Annuaire des Entreprises (351058151)",
+              "url": "https://annuaire-entreprises.data.gouv.fr/entreprise/351058151"
+            }
+          ],
+          "error": null
+        },
+        "dns_and_martech": {
+          "collectorId": "dns_and_martech",
+          "layer": 1,
+          "status": "ok",
+          "fetchedAt": "2026-12-28T08:43:41.164Z",
+          "latencyMs": 739,
+          "summary": "DNS OK (DMARC=quarantine, SPF=yes), HTML 200 (3 MarTech hints), robots=200, sitemap=sitemapindex",
+          "data": {
+            "dns": {
+              "spfPresent": true,
+              "spfRecord": "v=spf1 include:fo._spf.boursobank.com include:bo._spf.boursobank.com -all",
+              "spfIncludes": [
+                "fo._spf.boursobank.com",
+                "bo._spf.boursobank.com"
+              ],
+              "spfProviders": [],
+              "dmarcPresent": true,
+              "dmarcPolicy": "quarantine",
+              "dmarcRecord": "v=DMARC1; p=quarantine; sp=quarantine; adkim=r; aspf=r; fo=d; ri=86400; rf=afrf; pct=100; rua=mailto:dmarc-rua@boursorama.fr,mailto:boursorama.rua@emailsecurity.merox.io; ruf=mailto:dmarc-ruf@boursorama.fr",
+              "dkimCommonSelectorsFound": [],
+              "mxHosts": [
+                "mail101.boursorama.fr",
+                "mail001.boursorama.fr"
+              ],
+              "nsHosts": [
+                "a13-67.akam.net",
+                "a1-149.akam.net",
+                "a14-67.akam.net",
+                "a7-67.akam.net",
+                "a28-67.akam.net",
+                "a6-67.akam.net"
+              ],
+              "txtVerifications": [
+                "Google Site Verification",
+                "Microsoft 365"
+              ],
+              "dnsErrors": {}
+            },
+            "infraHints": [
+              "Akamai"
+            ],
+            "homepage": {
+              "url": "https://boursobank.com/",
+              "finalUrl": "https://www.boursobank.com/",
+              "status": 200,
+              "latencyMs": 401,
+              "bytes": 345337,
+              "wafSignals": [],
+              "meta": {
+                "title": "BoursoBank (ex-Boursorama Banque) - Banque 100% en ligne - la moins chère depuis 19 ans",
+                "description": "BoursoBank (ex-Boursorama Banque), banque la moins chère depuis 19 ans : carte bancaire gratuite, crédit immobilier, assurance vie, bourse, épargne...",
+                "ogSiteName": null,
+                "lang": "fr-FR",
+                "canonical": "https://www.boursobank.com/"
+              },
+              "martechDetected": [
+                {
+                  "category": "cmp",
+                  "name": "Didomi"
+                },
+                {
+                  "category": "analytics",
+                  "name": "Google Analytics 4 / gtag"
+                },
+                {
+                  "category": "crm_support",
+                  "name": "Trustpilot Widget"
+                }
+              ],
+              "storeLinks": {
+                "appleAppId": null,
+                "appleUrl": null,
+                "googlePlayId": null,
+                "googlePlayUrl": null
+              },
+              "discoveredOfferLinks": [
+                {
+                  "url": "https://www.boursobank.com/banque/carte-bancaire-gratuite-welcome",
+                  "label": "Carte WELCOME La carte gratuite sans condition de revenus"
+                },
+                {
+                  "url": "https://www.boursobank.com/banque/carte-bancaire-gratuite-ultim",
+                  "label": "Carte ULTIM La carte gratuite pour les voyageurs"
+                },
+                {
+                  "url": "https://www.boursobank.com/banque/carte-bancaire-premium-metal",
+                  "label": "Offre METAL Des services et avantages premium dans une seule"
+                },
+                {
+                  "url": "https://www.boursobank.com/banque/compte-bancaire",
+                  "label": "Compte bancaire Un compte gratuit, une carte, des produits e"
+                },
+                {
+                  "url": "https://www.boursobank.com/banque/cartes-sans-frais-et-services-a-l-etranger",
+                  "label": "Utiliser les cartes et services BoursoBank à l&#039;étranger"
+                },
+                {
+                  "url": "https://www.boursobank.com/bourse/placements-financiers",
+                  "label": "Découvrir les placements financiers Accédez à une large offr"
+                },
+                {
+                  "url": "https://www.boursobank.com/bourse/boursomarkets-courtage-bourse-gratuit",
+                  "label": "Boursomarkets Des milliers de façons d&#039;investir sans fr"
+                },
+                {
+                  "url": "https://www.boursobank.com/professionnels",
+                  "label": "Offre Bourso Business Le compte pro à coût zéro"
+                }
+              ],
+              "error": null
+            },
+            "robotsTxt": {
+              "status": 200,
+              "reachable": true,
+              "wafSignals": [],
+              "sitemapsDeclared": [
+                "https://www.boursobank.com/sitemaps-index-FR.xml"
+              ],
+              "disallowCount": 5,
+              "aiBotsMentioned": []
+            },
+            "sitemap": {
+              "url": "https://www.boursobank.com/sitemaps-index-FR.xml",
+              "status": 200,
+              "reachable": true,
+              "type": "sitemapindex",
+              "entryCount": 2,
+              "wafBlocked": false
+            }
+          },
+          "warnings": [
+            "No DKIM found on 8 common selectors (custom selectors require an observed email header)."
+          ],
+          "links": [
+            {
+              "label": "Homepage",
+              "url": "https://www.boursobank.com/"
+            }
+          ],
+          "error": null
+        },
+        "eu_dsa_ad_libraries": {
+          "collectorId": "eu_dsa_ad_libraries",
+          "layer": 1,
+          "status": "link_only",
+          "fetchedAt": "2026-12-28T08:43:40.956Z",
+          "latencyMs": 530,
+          "summary": "Link-only in Layer 1: Meta=403/blocked_js_challenge, Google=200/spa_shell_link_only, TikTok=200/spa_shell_link_only.",
+          "data": {
+            "country": "FR",
+            "platforms": {
+              "meta": {
+                "platform": "meta_ad_library",
+                "status": 403,
+                "latencyMs": 254,
+                "automatedExtraction": "blocked_js_challenge",
+                "detail": "HTTP 403 (Meta JS Challenge); browser/token required.",
+                "deepLink": "https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=FR&q=BoursoBank&search_type=keyword_unordered",
+                "officialApiZeroKey": {
+                  "endpoint": "https://graph.facebook.com/v21.0/ads_archive",
+                  "status": 500,
+                  "latencyMs": 381,
+                  "zeroKeyWorks": false,
+                  "reason": "HTTP 500: {\"error\":{\"message\":\"An unknown error has occurred.\",\"type\":\"OAuthException\",\"code\":1,\"fbtrace_id\":\"As8LFJ07jEPfXMWtGeanvWg\"}}"
+                }
+              },
+              "google": {
+                "platform": "google_ads_transparency",
+                "status": 200,
+                "latencyMs": 529,
+                "bytes": 2686606,
+                "automatedExtraction": "spa_shell_link_only",
+                "detail": "HTTP 200 (2686606 bytes), client-rendered SPA shell — no static ad count/creatives in raw HTML; usable as verified deep link.",
+                "deepLink": "https://adstransparency.google.com/?region=FR&domain=boursobank.com",
+                "officialApiZeroKey": {
+                  "zeroKeyWorks": false,
+                  "note": "No zero-key REST lookup by domain; EU DSA bulk exports exist via Transparency Report / BigQuery, or live lookup via Layer 2 connector."
+                }
+              },
+              "tiktok": {
+                "platform": "tiktok_commercial_content",
+                "status": 200,
+                "latencyMs": 483,
+                "bytes": 43126,
+                "automatedExtraction": "spa_shell_link_only",
+                "detail": "HTTP 200 (43126 bytes), client-rendered SPA shell — no static ad count/creatives in raw HTML; usable as verified deep link.",
+                "deepLink": "https://library.tiktok.com/ads?region=FR&adv_name=BoursoBank",
+                "officialApiZeroKey": {
+                  "endpoint": "https://open.tiktokapis.com/v2/research/adlib/ad/query/",
+                  "status": 401,
+                  "latencyMs": 330,
+                  "zeroKeyWorks": false,
+                  "reason": "HTTP 401: {\"data\":{},\"error\":{\"code\":\"access_token_invalid\",\"message\":\"The access token is invalid or not found in the request.\",\"log_id\":\"20261228084"
+                }
+              }
+            }
+          },
+          "warnings": [
+            "Zero-key server-side ad creative extraction is not available across Meta (403 JS challenge + OAuth API), Google (SPA shell), or TikTok (SPA shell + OAuth API). Layer 1 provides verified deep-link URLs; Layer 2 BYOK connectors (Meta Graph token, TikTok Research API, Apify/Treg) unlock counts & creatives."
+          ],
+          "links": [
+            {
+              "label": "Meta Ad Library (FR)",
+              "url": "https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=FR&q=BoursoBank&search_type=keyword_unordered"
+            },
+            {
+              "label": "Google Ads Transparency (FR)",
+              "url": "https://adstransparency.google.com/?region=FR&domain=boursobank.com"
+            },
+            {
+              "label": "TikTok Commercial Library (FR)",
+              "url": "https://library.tiktok.com/ads?region=FR&adv_name=BoursoBank"
+            }
+          ],
+          "error": null
+        },
+        "app_and_offers": {
+          "collectorId": "app_and_offers",
+          "layer": 1,
+          "status": "ok",
+          "fetchedAt": "2026-12-28T08:43:41.474Z",
+          "latencyMs": 310,
+          "summary": "iOS \"BoursoBank\" 4.88★ (501099 ratings, v7.83.2) | Offer page reachable (200)",
+          "data": {
+            "itunesApiStatus": 200,
+            "iosApp": {
+              "matchMethod": "itunes_search_api",
+              "matchScore": 160,
+              "trackId": 425368900,
+              "trackName": "BoursoBank",
+              "bundleId": "com.boursorama.boursoclient",
+              "sellerName": "Boursorama",
+              "sellerUrl": "https://www.boursobank.com",
+              "primaryGenre": "Finance",
+              "rating": 4.88,
+              "ratingCount": 501099,
+              "version": "7.83.2",
+              "currentVersionReleaseDate": "2026-12-16T13:03:43Z",
+              "formattedPrice": "Gratuit",
+              "screenshotCount": 8,
+              "storeUrl": "https://apps.apple.com/fr/app/boursobank/id425368900?uo=4"
+            },
+            "googlePlayLinkDetected": null,
+            "offerPages": [
+              {
+                "requestedUrl": "https://www.boursobank.com/banque/carte-bancaire-gratuite-welcome",
+                "finalUrl": "https://www.boursobank.com/banque/carte-bancaire-gratuite-welcome",
+                "source": "homepage_link",
+                "status": 200,
+                "reachable": true,
+                "contentType": "text/html",
+                "isPdf": false,
+                "title": "Carte bancaire gratuite - sans condition de revenu - Welcome | BoursoBank (ex-Boursorama Banque)",
+                "hasStaticPriceTokens": true,
+                "wafSignals": [],
+                "latencyMs": 61,
+                "error": null
+              }
+            ]
+          },
+          "warnings": [],
+          "links": [
+            {
+              "label": "Apple App Store (BoursoBank)",
+              "url": "https://apps.apple.com/fr/app/boursobank/id425368900?uo=4"
+            },
+            {
+              "label": "Offer/Pricing page (homepage_link)",
+              "url": "https://www.boursobank.com/banque/carte-bancaire-gratuite-welcome"
+            }
+          ],
+          "error": null
+        }
+      }
+    },
+    {
+      "brand": {
+        "domain": "fortuneo.fr",
+        "name": "Fortuneo",
+        "aliases": [
+          "Arkea Direct Bank"
+        ],
+        "hintedOfferPaths": [
+          "/tarifs",
+          "/compte-bancaire"
+        ]
+      },
+      "durationMs": 3154,
+      "collectors": {
+        "fr_company_registry": {
+          "collectorId": "fr_company_registry",
+          "layer": 1,
+          "status": "ok",
+          "fetchedAt": "2026-12-28T08:43:41.721Z",
+          "latencyMs": 247,
+          "summary": "Matched ARKEA DIRECT BANK (SIREN 384288890, NAF 64.19Z)",
+          "data": {
+            "query": "Fortuneo",
+            "usedFallbackAlias": false,
+            "totalResults": 4,
+            "matchConfidence": "high",
+            "match": {
+              "siren": "384288890",
+              "siretSiege": "38428889000195",
+              "legalName": "ARKEA DIRECT BANK",
+              "fullName": "ARKEA DIRECT BANK",
+              "active": true,
+              "legalFormCode": "5699",
+              "nafCode": "64.19Z",
+              "section": "K",
+              "category": "GE",
+              "headcountBracket": "32",
+              "headcountYear": "2024",
+              "createdAt": "1992-01-28",
+              "openEstablishments": 2,
+              "hqCity": "COURBEVOIE",
+              "hqPostalCode": "92400",
+              "latestFinanceYear": null,
+              "latestRevenueEur": null,
+              "latestNetIncomeEur": null
+            },
+            "otherCandidates": [
+              {
+                "siren": "478828288",
+                "fullName": "CHERIE FM RESEAU",
+                "nafCode": "60.10Z"
+              },
+              {
+                "siren": "982685935",
+                "fullName": "SGMC FORTUNEO",
+                "nafCode": "68.20B"
+              }
+            ]
+          },
+          "warnings": [
+            "Public revenue/net income not disclosed in open API (may require Pappers/INPI BYOK connector).",
+            "Disambiguation note: 4 total hits; selected SIREN 384288890 (ARKEA DIRECT BANK). Allow manual SIREN override in UI."
+          ],
+          "links": [
+            {
+              "label": "Annuaire des Entreprises (384288890)",
+              "url": "https://annuaire-entreprises.data.gouv.fr/entreprise/384288890"
+            }
+          ],
+          "error": null
+        },
+        "dns_and_martech": {
+          "collectorId": "dns_and_martech",
+          "layer": 1,
+          "status": "ok",
+          "fetchedAt": "2026-12-28T08:43:44.416Z",
+          "latencyMs": 2941,
+          "summary": "DNS OK (DMARC=reject, SPF=yes), HTML 200 (3 MarTech hints), robots=200, sitemap=sitemapindex",
+          "data": {
+            "dns": {
+              "spfPresent": true,
+              "spfRecord": "v=spf1 a mx include:mx.arkea.com include:spf.quicksign.fr ip4:83.206.208.128/25 ip4:81.252.92.0/23 ip4:86.64.210.0/23 ip4:195.2.74.0/23 -all",
+              "spfIncludes": [
+                "mx.arkea.com",
+                "spf.quicksign.fr"
+              ],
+              "spfProviders": [],
+              "dmarcPresent": true,
+              "dmarcPolicy": "reject",
+              "dmarcRecord": "v=DMARC1; p=reject; rua=mailto:fortuneo@rua.netcraft.com; ruf=mailto:fortuneo@ruf.netcraft.com; aspf=s; adkim=s;",
+              "dkimCommonSelectorsFound": [],
+              "mxHosts": [
+                "mx5.arkea.com",
+                "mx7.arkea.com",
+                "mx8.arkea.com",
+                "mx6.arkea.com"
+              ],
+              "nsHosts": [
+                "ns1.arkea.com",
+                "ns3.arkea.com",
+                "ns2.arkea.com"
+              ],
+              "txtVerifications": [
+                "Google Site Verification"
+              ],
+              "dnsErrors": {}
+            },
+            "infraHints": [
+              "AWS / CloudFront / Route53"
+            ],
+            "homepage": {
+              "url": "https://fortuneo.fr/",
+              "finalUrl": "https://www.fortuneo.fr/",
+              "status": 200,
+              "latencyMs": 2578,
+              "bytes": 897638,
+              "wafSignals": [],
+              "meta": {
+                "title": "Banque en ligne gratuite | Fortuneo",
+                "description": "Fortuneo, la banque 100% en ligne et mobile du Crédit Mutuel Arkéa pour mieux gérer vos finances.",
+                "ogSiteName": "Fortuneo",
+                "lang": "fr",
+                "canonical": null
+              },
+              "martechDetected": [
+                {
+                  "category": "tag_manager",
+                  "name": "Commanders Act (TagCommander)"
+                },
+                {
+                  "category": "analytics",
+                  "name": "Google Analytics 4 / gtag"
+                },
+                {
+                  "category": "experimentation",
+                  "name": "AB Tasty"
+                }
+              ],
+              "storeLinks": {
+                "appleAppId": null,
+                "appleUrl": null,
+                "googlePlayId": null,
+                "googlePlayUrl": null
+              },
+              "discoveredOfferLinks": [
+                {
+                  "url": "https://www.fortuneo.fr/compte-bancaire/carte-fosfo-mastercard",
+                  "label": "Fosfo Mastercard"
+                },
+                {
+                  "url": "https://www.fortuneo.fr/compte-bancaire/carte-gold-mastercard",
+                  "label": "Gold Mastercard"
+                },
+                {
+                  "url": "https://www.fortuneo.fr/compte-bancaire/carte-world-elite-mastercard",
+                  "label": "World Elite Mastercard"
+                },
+                {
+                  "url": "https://www.fortuneo.fr/compte-bancaire/comparateur-cartes-bancaires-gratuites",
+                  "label": "Comparer les cartes"
+                },
+                {
+                  "url": "https://www.fortuneo.fr/compte-bancaire/carte-bancaire-virtuelle",
+                  "label": "Carte bancaire virtuelle"
+                },
+                {
+                  "url": "https://www.fortuneo.fr/comparateur-frais-bancaires-gratuit/simulation",
+                  "label": "Comparateur de frais bancaires"
+                },
+                {
+                  "url": "https://www.fortuneo.fr/bourse/offres",
+                  "label": "Offres bourse"
+                },
+                {
+                  "url": "https://www.fortuneo.fr/offres-speciales-fortuneo",
+                  "label": "Offres de bienvenue"
+                }
+              ],
+              "error": null
+            },
+            "robotsTxt": {
+              "status": 200,
+              "reachable": true,
+              "wafSignals": [],
+              "sitemapsDeclared": [
+                "https://www.fortuneo.fr/sitemap/sitemap-0.xml"
+              ],
+              "disallowCount": 146,
+              "aiBotsMentioned": []
+            },
+            "sitemap": {
+              "url": "https://www.fortuneo.fr/sitemap/sitemap-0.xml",
+              "status": 200,
+              "reachable": true,
+              "type": "sitemapindex",
+              "entryCount": 4,
+              "wafBlocked": false
+            }
+          },
+          "warnings": [
+            "No DKIM found on 8 common selectors (custom selectors require an observed email header)."
+          ],
+          "links": [
+            {
+              "label": "Homepage",
+              "url": "https://www.fortuneo.fr/"
+            }
+          ],
+          "error": null
+        },
+        "eu_dsa_ad_libraries": {
+          "collectorId": "eu_dsa_ad_libraries",
+          "layer": 1,
+          "status": "link_only",
+          "fetchedAt": "2026-12-28T08:43:41.766Z",
+          "latencyMs": 291,
+          "summary": "Link-only in Layer 1: Meta=403/blocked_js_challenge, Google=200/spa_shell_link_only, TikTok=200/spa_shell_link_only.",
+          "data": {
+            "country": "FR",
+            "platforms": {
+              "meta": {
+                "platform": "meta_ad_library",
+                "status": 403,
+                "latencyMs": 244,
+                "automatedExtraction": "blocked_js_challenge",
+                "detail": "HTTP 403 (Meta JS Challenge); browser/token required.",
+                "deepLink": "https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=FR&q=Fortuneo&search_type=keyword_unordered",
+                "officialApiZeroKey": {
+                  "endpoint": "https://graph.facebook.com/v21.0/ads_archive",
+                  "status": 500,
+                  "latencyMs": 381,
+                  "zeroKeyWorks": false,
+                  "reason": "HTTP 500: {\"error\":{\"message\":\"An unknown error has occurred.\",\"type\":\"OAuthException\",\"code\":1,\"fbtrace_id\":\"As8LFJ07jEPfXMWtGeanvWg\"}}"
+                }
+              },
+              "google": {
+                "platform": "google_ads_transparency",
+                "status": 200,
+                "latencyMs": 289,
+                "bytes": 2686576,
+                "automatedExtraction": "spa_shell_link_only",
+                "detail": "HTTP 200 (2686576 bytes), client-rendered SPA shell — no static ad count/creatives in raw HTML; usable as verified deep link.",
+                "deepLink": "https://adstransparency.google.com/?region=FR&domain=fortuneo.fr",
+                "officialApiZeroKey": {
+                  "zeroKeyWorks": false,
+                  "note": "No zero-key REST lookup by domain; EU DSA bulk exports exist via Transparency Report / BigQuery, or live lookup via Layer 2 connector."
+                }
+              },
+              "tiktok": {
+                "platform": "tiktok_commercial_content",
+                "status": 200,
+                "latencyMs": 273,
+                "bytes": 43126,
+                "automatedExtraction": "spa_shell_link_only",
+                "detail": "HTTP 200 (43126 bytes), client-rendered SPA shell — no static ad count/creatives in raw HTML; usable as verified deep link.",
+                "deepLink": "https://library.tiktok.com/ads?region=FR&adv_name=Fortuneo",
+                "officialApiZeroKey": {
+                  "endpoint": "https://open.tiktokapis.com/v2/research/adlib/ad/query/",
+                  "status": 401,
+                  "latencyMs": 330,
+                  "zeroKeyWorks": false,
+                  "reason": "HTTP 401: {\"data\":{},\"error\":{\"code\":\"access_token_invalid\",\"message\":\"The access token is invalid or not found in the request.\",\"log_id\":\"20261228084"
+                }
+              }
+            }
+          },
+          "warnings": [
+            "Zero-key server-side ad creative extraction is not available across Meta (403 JS challenge + OAuth API), Google (SPA shell), or TikTok (SPA shell + OAuth API). Layer 1 provides verified deep-link URLs; Layer 2 BYOK connectors (Meta Graph token, TikTok Research API, Apify/Treg) unlock counts & creatives."
+          ],
+          "links": [
+            {
+              "label": "Meta Ad Library (FR)",
+              "url": "https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=FR&q=Fortuneo&search_type=keyword_unordered"
+            },
+            {
+              "label": "Google Ads Transparency (FR)",
+              "url": "https://adstransparency.google.com/?region=FR&domain=fortuneo.fr"
+            },
+            {
+              "label": "TikTok Commercial Library (FR)",
+              "url": "https://library.tiktok.com/ads?region=FR&adv_name=Fortuneo"
+            }
+          ],
+          "error": null
+        },
+        "app_and_offers": {
+          "collectorId": "app_and_offers",
+          "layer": 1,
+          "status": "ok",
+          "fetchedAt": "2026-12-28T08:43:44.627Z",
+          "latencyMs": 212,
+          "summary": "iOS \"Fortuneo - ma banque en ligne\" 4.54★ (88615 ratings, v17.0.0) | Offer page reachable (200)",
+          "data": {
+            "itunesApiStatus": 200,
+            "iosApp": {
+              "matchMethod": "itunes_search_api",
+              "matchScore": 200,
+              "trackId": 385730327,
+              "trackName": "Fortuneo - ma banque en ligne",
+              "bundleId": "com.fortuneo.fortuneo",
+              "sellerName": "FORTUNEO",
+              "sellerUrl": "https://www.fortuneo.fr/application-mobile",
+              "primaryGenre": "Finance",
+              "rating": 4.54,
+              "ratingCount": 88615,
+              "version": "17.0.0",
+              "currentVersionReleaseDate": "2026-12-02T09:46:51Z",
+              "formattedPrice": "Gratuit",
+              "screenshotCount": 10,
+              "storeUrl": "https://apps.apple.com/fr/app/fortuneo-ma-banque-en-ligne/id385730327?uo=4"
+            },
+            "googlePlayLinkDetected": null,
+            "offerPages": [
+              {
+                "requestedUrl": "https://www.fortuneo.fr/compte-bancaire/carte-fosfo-mastercard",
+                "finalUrl": "https://www.fortuneo.fr/compte-bancaire/carte-fosfo-mastercard",
+                "source": "homepage_link",
+                "status": 200,
+                "reachable": true,
+                "contentType": "text/html",
+                "isPdf": false,
+                "title": "Découvrez la carte FOSFO",
+                "hasStaticPriceTokens": false,
+                "wafSignals": [],
+                "latencyMs": 142,
+                "error": null
+              }
+            ]
+          },
+          "warnings": [],
+          "links": [
+            {
+              "label": "Apple App Store (Fortuneo - ma banque en ligne)",
+              "url": "https://apps.apple.com/fr/app/fortuneo-ma-banque-en-ligne/id385730327?uo=4"
+            },
+            {
+              "label": "Offer/Pricing page (homepage_link)",
+              "url": "https://www.fortuneo.fr/compte-bancaire/carte-fosfo-mastercard"
+            }
+          ],
+          "error": null
+        }
+      }
+    },
+    {
+      "brand": {
+        "domain": "hellobank.fr",
+        "name": "Hello bank!",
+        "aliases": [
+          "Hello bank"
+        ],
+        "hintedOfferPaths": [
+          "/fr/offre/",
+          "/fr/tarifs/"
+        ]
+      },
+      "durationMs": 1016,
+      "collectors": {
+        "fr_company_registry": {
+          "collectorId": "fr_company_registry",
+          "layer": 1,
+          "status": "ok",
+          "fetchedAt": "2026-12-28T08:43:44.830Z",
+          "latencyMs": 203,
+          "summary": "Matched BNP PARIBAS (HELLO BANK!) (SIREN 662042449, NAF 64.19Z)",
+          "data": {
+            "query": "Hello bank!",
+            "usedFallbackAlias": false,
+            "totalResults": 1,
+            "matchConfidence": "high",
+            "match": {
+              "siren": "662042449",
+              "siretSiege": "66204244900014",
+              "legalName": "BNP PARIBAS",
+              "fullName": "BNP PARIBAS (HELLO BANK!)",
+              "active": true,
+              "legalFormCode": "5599",
+              "nafCode": "64.19Z",
+              "section": "K",
+              "category": "GE",
+              "headcountBracket": "53",
+              "headcountYear": "2024",
+              "createdAt": "1966-07-01",
+              "openEstablishments": 1823,
+              "hqCity": "PARIS",
+              "hqPostalCode": "75009",
+              "latestFinanceYear": "2024",
+              "latestRevenueEur": 48831000000,
+              "latestNetIncomeEur": 12187000000
+            },
+            "otherCandidates": []
+          },
+          "warnings": [],
+          "links": [
+            {
+              "label": "Annuaire des Entreprises (662042449)",
+              "url": "https://annuaire-entreprises.data.gouv.fr/entreprise/662042449"
+            }
+          ],
+          "error": null
+        },
+        "dns_and_martech": {
+          "collectorId": "dns_and_martech",
+          "layer": 1,
+          "status": "ok",
+          "fetchedAt": "2026-12-28T08:43:45.448Z",
+          "latencyMs": 821,
+          "summary": "DNS OK (DMARC=reject, SPF=yes), HTML 200 (1 MarTech hints), robots=200, sitemap=urlset",
+          "data": {
+            "dns": {
+              "spfPresent": true,
+              "spfRecord": "v=spf1 include:pns._spf.bnpparibas.com include:t._spf.bnpparibas.com include:o._spf.bnpparibas.com ip4:62.50.78.128/25 ip4:94.103.23.14 ip4:85.255.198.0/24 ip4:85.255.200.0/24 -all",
+              "spfIncludes": [
+                "pns._spf.bnpparibas.com",
+                "t._spf.bnpparibas.com",
+                "o._spf.bnpparibas.com"
+              ],
+              "spfProviders": [],
+              "dmarcPresent": true,
+              "dmarcPolicy": "reject",
+              "dmarcRecord": "v=DMARC1; p=reject; fo=1; rua=mailto:f1rg2pej@ag.eu.dmarcian.com; ruf=mailto:f1rg2pej@fr.eu.dmarcian.com",
+              "dkimCommonSelectorsFound": [],
+              "mxHosts": [
+                "smtp-in-internet-usr-m.gslb.srv.bnpparibas"
+              ],
+              "nsHosts": [
+                "ns1.bnpparibas.com",
+                "ns2.bnpparibas.com",
+                "ns3.domivesta.net",
+                "ns5.bnpparibas.com",
+                "ns4.domivesta.com"
+              ],
+              "txtVerifications": [
+                "Google Site Verification",
+                "Microsoft 365"
+              ],
+              "dnsErrors": {}
+            },
+            "infraHints": [
+              "Akamai"
+            ],
+            "homepage": {
+              "url": "https://hellobank.fr/",
+              "finalUrl": "https://www.hellobank.fr/",
+              "status": 200,
+              "latencyMs": 465,
+              "bytes": 198940,
+              "wafSignals": [],
+              "meta": {
+                "title": "Banque en ligne - Jusqu’à 280€ offerts | Hello bank!",
+                "description": "Banque en ligne premium de BNP Paribas : ✓ouverture de compte gratuit en ligne ✓produits essentiels du quotidien ✓conseillés basés en France",
+                "ogSiteName": null,
+                "lang": "fr",
+                "canonical": "https://www.hellobank.fr/"
+              },
+              "martechDetected": [
+                {
+                  "category": "analytics",
+                  "name": "Google Analytics 4 / gtag"
+                }
+              ],
+              "storeLinks": {
+                "appleAppId": null,
+                "appleUrl": null,
+                "googlePlayId": "fr.bnpp.digitalbanking",
+                "googlePlayUrl": "https://play.google.com/store/apps/details?id=fr.bnpp.digitalbanking"
+              },
+              "discoveredOfferLinks": [
+                {
+                  "url": "https://www.hellobank.fr/fr/votre-offre-parrainage/",
+                  "label": "Parrainage"
+                },
+                {
+                  "url": "https://www.hellobank.fr/fr/offre/compte-et-cartes/hello-prime/",
+                  "label": "Hello Prime Premium"
+                },
+                {
+                  "url": "https://www.hellobank.fr/fr/offre/compte-et-cartes/hello-one/",
+                  "label": "Hello One"
+                },
+                {
+                  "url": "https://www.hellobank.fr/fr/offre/compte-et-cartes/hello-prime-duo/",
+                  "label": "Hello Prime Duo Premium"
+                },
+                {
+                  "url": "https://www.hellobank.fr/fr/offre/compte-et-cartes/hello-one-duo/",
+                  "label": "Hello One Duo"
+                },
+                {
+                  "url": "https://www.hellobank.fr/fr/offre/compte-et-cartes/offre-bancaire-jeune/",
+                  "label": "Offre bancaire jeunes Promo"
+                },
+                {
+                  "url": "https://www.hellobank.fr/fr/vos-cartes-bancaires/carte-origin/",
+                  "label": "Hello Origin"
+                },
+                {
+                  "url": "https://www.hellobank.fr/fr/offre/compte-et-cartes/services-bancaires/mobilite-bancaire/",
+                  "label": "Mobilité bancaire Hello Start + Promo"
+                }
+              ],
+              "error": null
+            },
+            "robotsTxt": {
+              "status": 200,
+              "reachable": true,
+              "wafSignals": [],
+              "sitemapsDeclared": [
+                "https://www.hellobank.fr/sitemap.xml",
+                "https://www.hellobank.fr/sitemap-faq.xml"
+              ],
+              "disallowCount": 23,
+              "aiBotsMentioned": []
+            },
+            "sitemap": {
+              "url": "https://www.hellobank.fr/sitemap.xml",
+              "status": 200,
+              "reachable": true,
+              "type": "urlset",
+              "entryCount": 288,
+              "wafBlocked": false
+            }
+          },
+          "warnings": [
+            "No DKIM found on 8 common selectors (custom selectors require an observed email header)."
+          ],
+          "links": [
+            {
+              "label": "Homepage",
+              "url": "https://www.hellobank.fr/"
+            }
+          ],
+          "error": null
+        },
+        "eu_dsa_ad_libraries": {
+          "collectorId": "eu_dsa_ad_libraries",
+          "layer": 1,
+          "status": "link_only",
+          "fetchedAt": "2026-12-28T08:43:45.007Z",
+          "latencyMs": 379,
+          "summary": "Link-only in Layer 1: Meta=403/blocked_js_challenge, Google=200/spa_shell_link_only, TikTok=200/spa_shell_link_only.",
+          "data": {
+            "country": "FR",
+            "platforms": {
+              "meta": {
+                "platform": "meta_ad_library",
+                "status": 403,
+                "latencyMs": 196,
+                "automatedExtraction": "blocked_js_challenge",
+                "detail": "HTTP 403 (Meta JS Challenge); browser/token required.",
+                "deepLink": "https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=FR&q=Hello%20bank!&search_type=keyword_unordered",
+                "officialApiZeroKey": {
+                  "endpoint": "https://graph.facebook.com/v21.0/ads_archive",
+                  "status": 500,
+                  "latencyMs": 381,
+                  "zeroKeyWorks": false,
+                  "reason": "HTTP 500: {\"error\":{\"message\":\"An unknown error has occurred.\",\"type\":\"OAuthException\",\"code\":1,\"fbtrace_id\":\"As8LFJ07jEPfXMWtGeanvWg\"}}"
+                }
+              },
+              "google": {
+                "platform": "google_ads_transparency",
+                "status": 200,
+                "latencyMs": 263,
+                "bytes": 2686569,
+                "automatedExtraction": "spa_shell_link_only",
+                "detail": "HTTP 200 (2686569 bytes), client-rendered SPA shell — no static ad count/creatives in raw HTML; usable as verified deep link.",
+                "deepLink": "https://adstransparency.google.com/?region=FR&domain=hellobank.fr",
+                "officialApiZeroKey": {
+                  "zeroKeyWorks": false,
+                  "note": "No zero-key REST lookup by domain; EU DSA bulk exports exist via Transparency Report / BigQuery, or live lookup via Layer 2 connector."
+                }
+              },
+              "tiktok": {
+                "platform": "tiktok_commercial_content",
+                "status": 200,
+                "latencyMs": 378,
+                "bytes": 43126,
+                "automatedExtraction": "spa_shell_link_only",
+                "detail": "HTTP 200 (43126 bytes), client-rendered SPA shell — no static ad count/creatives in raw HTML; usable as verified deep link.",
+                "deepLink": "https://library.tiktok.com/ads?region=FR&adv_name=Hello%20bank!",
+                "officialApiZeroKey": {
+                  "endpoint": "https://open.tiktokapis.com/v2/research/adlib/ad/query/",
+                  "status": 401,
+                  "latencyMs": 330,
+                  "zeroKeyWorks": false,
+                  "reason": "HTTP 401: {\"data\":{},\"error\":{\"code\":\"access_token_invalid\",\"message\":\"The access token is invalid or not found in the request.\",\"log_id\":\"20261228084"
+                }
+              }
+            }
+          },
+          "warnings": [
+            "Zero-key server-side ad creative extraction is not available across Meta (403 JS challenge + OAuth API), Google (SPA shell), or TikTok (SPA shell + OAuth API). Layer 1 provides verified deep-link URLs; Layer 2 BYOK connectors (Meta Graph token, TikTok Research API, Apify/Treg) unlock counts & creatives."
+          ],
+          "links": [
+            {
+              "label": "Meta Ad Library (FR)",
+              "url": "https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=FR&q=Hello%20bank!&search_type=keyword_unordered"
+            },
+            {
+              "label": "Google Ads Transparency (FR)",
+              "url": "https://adstransparency.google.com/?region=FR&domain=hellobank.fr"
+            },
+            {
+              "label": "TikTok Commercial Library (FR)",
+              "url": "https://library.tiktok.com/ads?region=FR&adv_name=Hello%20bank!"
+            }
+          ],
+          "error": null
+        },
+        "app_and_offers": {
+          "collectorId": "app_and_offers",
+          "layer": 1,
+          "status": "ok",
+          "fetchedAt": "2026-12-28T08:43:45.643Z",
+          "latencyMs": 195,
+          "summary": "iOS \"Hello bank! par BNP Paribas\" 4.68★ (109927 ratings, v3.76.1) | Offer page reachable (200)",
+          "data": {
+            "itunesApiStatus": 200,
+            "iosApp": {
+              "matchMethod": "itunes_search_api",
+              "matchScore": 160,
+              "trackId": 649904321,
+              "trackName": "Hello bank! par BNP Paribas",
+              "bundleId": "net.bnpparibas.hellobankiphone",
+              "sellerName": "BNP Paribas",
+              "sellerUrl": "http://www.hellobank.fr",
+              "primaryGenre": "Finance",
+              "rating": 4.68,
+              "ratingCount": 109927,
+              "version": "3.76.1",
+              "currentVersionReleaseDate": "2026-12-08T22:31:04Z",
+              "formattedPrice": "Gratuit",
+              "screenshotCount": 7,
+              "storeUrl": "https://apps.apple.com/fr/app/hello-bank-par-bnp-paribas/id649904321?uo=4"
+            },
+            "googlePlayLinkDetected": {
+              "packageId": "fr.bnpp.digitalbanking",
+              "url": "https://play.google.com/store/apps/details?id=fr.bnpp.digitalbanking"
+            },
+            "offerPages": [
+              {
+                "requestedUrl": "https://www.hellobank.fr/fr/votre-offre-parrainage/",
+                "finalUrl": "https://www.hellobank.fr/fr/votre-offre-parrainage/",
+                "source": "homepage_link",
+                "status": 200,
+                "reachable": true,
+                "contentType": "text/html",
+                "isPdf": false,
+                "title": "Offre de parrainage Banque : ouverture de compte | Hello bank!",
+                "hasStaticPriceTokens": true,
+                "wafSignals": [],
+                "latencyMs": 105,
+                "error": null
+              }
+            ]
+          },
+          "warnings": [],
+          "links": [
+            {
+              "label": "Apple App Store (Hello bank! par BNP Paribas)",
+              "url": "https://apps.apple.com/fr/app/hello-bank-par-bnp-paribas/id649904321?uo=4"
+            },
+            {
+              "label": "Google Play (fr.bnpp.digitalbanking)",
+              "url": "https://play.google.com/store/apps/details?id=fr.bnpp.digitalbanking"
+            },
+            {
+              "label": "Offer/Pricing page (homepage_link)",
+              "url": "https://www.hellobank.fr/fr/votre-offre-parrainage/"
+            }
+          ],
+          "error": null
+        }
+      }
+    },
+    {
+      "brand": {
+        "domain": "revolut.com",
+        "name": "Revolut",
+        "aliases": [
+          "Revolut Bank"
+        ],
+        "hintedOfferPaths": [
+          "/fr-FR/our-pricing-plans/",
+          "/our-pricing-plans/"
+        ]
+      },
+      "durationMs": 1872,
+      "collectors": {
+        "fr_company_registry": {
+          "collectorId": "fr_company_registry",
+          "layer": 1,
+          "status": "ok",
+          "fetchedAt": "2026-12-28T08:43:45.875Z",
+          "latencyMs": 232,
+          "summary": "Matched REVOLUT BANK UAB (SIREN 917420077, NAF 64.19Z)",
+          "data": {
+            "query": "Revolut",
+            "usedFallbackAlias": false,
+            "totalResults": 15,
+            "matchConfidence": "high",
+            "match": {
+              "siren": "917420077",
+              "siretSiege": "91742007700013",
+              "legalName": "REVOLUT BANK UAB",
+              "fullName": "REVOLUT BANK UAB",
+              "active": true,
+              "legalFormCode": "3120",
+              "nafCode": "64.19Z",
+              "section": "K",
+              "category": "ETI",
+              "headcountBracket": "31",
+              "headcountYear": "2024",
+              "createdAt": "2022-07-01",
+              "openEstablishments": 2,
+              "hqCity": null,
+              "hqPostalCode": null,
+              "latestFinanceYear": null,
+              "latestRevenueEur": null,
+              "latestNetIncomeEur": null
+            },
+            "otherCandidates": [
+              {
+                "siren": "832601074",
+                "fullName": "REVOLUT LTD",
+                "nafCode": "62.02A"
+              },
+              {
+                "siren": "941040818",
+                "fullName": "REVOLUT BANK S.A",
+                "nafCode": "64.19Z"
+              }
+            ]
+          },
+          "warnings": [
+            "Public revenue/net income not disclosed in open API (may require Pappers/INPI BYOK connector).",
+            "Disambiguation note: 15 total hits; selected SIREN 917420077 (REVOLUT BANK UAB). Allow manual SIREN override in UI."
+          ],
+          "links": [
+            {
+              "label": "Annuaire des Entreprises (917420077)",
+              "url": "https://annuaire-entreprises.data.gouv.fr/entreprise/917420077"
+            }
+          ],
+          "error": null
+        },
+        "dns_and_martech": {
+          "collectorId": "dns_and_martech",
+          "layer": 1,
+          "status": "partial",
+          "fetchedAt": "2026-12-28T08:43:46.663Z",
+          "latencyMs": 1019,
+          "summary": "DNS OK (DMARC=quarantine, SPF=no), Homepage blocked/failed (HTTP 403), robots=200",
+          "data": {
+            "dns": {
+              "spfPresent": false,
+              "spfRecord": null,
+              "spfIncludes": [],
+              "spfProviders": [],
+              "dmarcPresent": true,
+              "dmarcPolicy": "quarantine",
+              "dmarcRecord": "v=DMARC1; p=quarantine; pct=100; sp=quarantine; rua=mailto:revolut@rua.netcraft.com,mailto:dmarc@revolut.com; ruf=mailto:revolut@ruf.netcraft.com,mailto:dmarc@revolut.com;",
+              "dkimCommonSelectorsFound": [
+                "google",
+                "s1",
+                "s2"
+              ],
+              "mxHosts": [
+                "aspmx.l.google.com",
+                "alt1.aspmx.l.google.com",
+                "alt2.aspmx.l.google.com",
+                "alt3.aspmx.l.google.com",
+                "alt4.aspmx.l.google.com"
+              ],
+              "nsHosts": [
+                "ns-cloud-d4.googledomains.com",
+                "ns-cloud-d3.googledomains.com",
+                "ns-cloud-d1.googledomains.com",
+                "ns-cloud-d2.googledomains.com"
+              ],
+              "txtVerifications": [],
+              "dnsErrors": {
+                "txt": "EREFUSED"
+              }
+            },
+            "infraHints": [
+              "Cloudflare"
+            ],
+            "homepage": {
+              "url": "https://revolut.com/",
+              "finalUrl": "https://www.revolut.com/",
+              "status": 403,
+              "latencyMs": 455,
+              "bytes": 818303,
+              "wafSignals": [
+                "Cloudflare Challenge"
+              ],
+              "meta": null,
+              "martechDetected": [],
+              "storeLinks": {
+                "appleAppId": null,
+                "appleUrl": null,
+                "googlePlayId": null,
+                "googlePlayUrl": null
+              },
+              "discoveredOfferLinks": [],
+              "error": null
+            },
+            "robotsTxt": {
+              "status": 200,
+              "reachable": true,
+              "wafSignals": [],
+              "sitemapsDeclared": [
+                "https://www.revolut.com/sitemap-index.xml"
+              ],
+              "disallowCount": 15,
+              "aiBotsMentioned": []
+            },
+            "sitemap": {
+              "url": "https://www.revolut.com/sitemap-index.xml",
+              "status": 403,
+              "reachable": false,
+              "type": null,
+              "entryCount": null,
+              "wafBlocked": true
+            }
+          },
+          "warnings": [
+            "Partial DNS lookup errors: {\"txt\":\"EREFUSED\"}",
+            "Homepage HTTP 403 (Cloudflare Challenge); MarTech HTML signals unavailable without browser/consent."
+          ],
+          "links": [
+            {
+              "label": "Homepage",
+              "url": "https://www.revolut.com/"
+            }
+          ],
+          "error": null
+        },
+        "eu_dsa_ad_libraries": {
+          "collectorId": "eu_dsa_ad_libraries",
+          "layer": 1,
+          "status": "link_only",
+          "fetchedAt": "2026-12-28T08:43:45.910Z",
+          "latencyMs": 265,
+          "summary": "Link-only in Layer 1: Meta=403/blocked_js_challenge, Google=200/spa_shell_link_only, TikTok=200/spa_shell_link_only.",
+          "data": {
+            "country": "FR",
+            "platforms": {
+              "meta": {
+                "platform": "meta_ad_library",
+                "status": 403,
+                "latencyMs": 228,
+                "automatedExtraction": "blocked_js_challenge",
+                "detail": "HTTP 403 (Meta JS Challenge); browser/token required.",
+                "deepLink": "https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=FR&q=Revolut&search_type=keyword_unordered",
+                "officialApiZeroKey": {
+                  "endpoint": "https://graph.facebook.com/v21.0/ads_archive",
+                  "status": 500,
+                  "latencyMs": 381,
+                  "zeroKeyWorks": false,
+                  "reason": "HTTP 500: {\"error\":{\"message\":\"An unknown error has occurred.\",\"type\":\"OAuthException\",\"code\":1,\"fbtrace_id\":\"As8LFJ07jEPfXMWtGeanvWg\"}}"
+                }
+              },
+              "google": {
+                "platform": "google_ads_transparency",
+                "status": 200,
+                "latencyMs": 263,
+                "bytes": 2686570,
+                "automatedExtraction": "spa_shell_link_only",
+                "detail": "HTTP 200 (2686570 bytes), client-rendered SPA shell — no static ad count/creatives in raw HTML; usable as verified deep link.",
+                "deepLink": "https://adstransparency.google.com/?region=FR&domain=revolut.com",
+                "officialApiZeroKey": {
+                  "zeroKeyWorks": false,
+                  "note": "No zero-key REST lookup by domain; EU DSA bulk exports exist via Transparency Report / BigQuery, or live lookup via Layer 2 connector."
+                }
+              },
+              "tiktok": {
+                "platform": "tiktok_commercial_content",
+                "status": 200,
+                "latencyMs": 243,
+                "bytes": 43126,
+                "automatedExtraction": "spa_shell_link_only",
+                "detail": "HTTP 200 (43126 bytes), client-rendered SPA shell — no static ad count/creatives in raw HTML; usable as verified deep link.",
+                "deepLink": "https://library.tiktok.com/ads?region=FR&adv_name=Revolut",
+                "officialApiZeroKey": {
+                  "endpoint": "https://open.tiktokapis.com/v2/research/adlib/ad/query/",
+                  "status": 401,
+                  "latencyMs": 330,
+                  "zeroKeyWorks": false,
+                  "reason": "HTTP 401: {\"data\":{},\"error\":{\"code\":\"access_token_invalid\",\"message\":\"The access token is invalid or not found in the request.\",\"log_id\":\"20261228084"
+                }
+              }
+            }
+          },
+          "warnings": [
+            "Zero-key server-side ad creative extraction is not available across Meta (403 JS challenge + OAuth API), Google (SPA shell), or TikTok (SPA shell + OAuth API). Layer 1 provides verified deep-link URLs; Layer 2 BYOK connectors (Meta Graph token, TikTok Research API, Apify/Treg) unlock counts & creatives."
+          ],
+          "links": [
+            {
+              "label": "Meta Ad Library (FR)",
+              "url": "https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=FR&q=Revolut&search_type=keyword_unordered"
+            },
+            {
+              "label": "Google Ads Transparency (FR)",
+              "url": "https://adstransparency.google.com/?region=FR&domain=revolut.com"
+            },
+            {
+              "label": "TikTok Commercial Library (FR)",
+              "url": "https://library.tiktok.com/ads?region=FR&adv_name=Revolut"
+            }
+          ],
+          "error": null
+        },
+        "app_and_offers": {
+          "collectorId": "app_and_offers",
+          "layer": 1,
+          "status": "partial",
+          "fetchedAt": "2026-12-28T08:43:47.515Z",
+          "latencyMs": 852,
+          "summary": "iOS \"Revolut — Plus qu'une banque\" 4.84★ (599855 ratings, v10.162) | Offer page unreachable (403)",
+          "data": {
+            "itunesApiStatus": 200,
+            "iosApp": {
+              "matchMethod": "itunes_search_api",
+              "matchScore": 200,
+              "trackId": 932493382,
+              "trackName": "Revolut — Plus qu'une banque",
+              "bundleId": "com.revolut.revolut",
+              "sellerName": "Revolut Ltd",
+              "sellerUrl": "https://revolut.com",
+              "primaryGenre": "Finance",
+              "rating": 4.84,
+              "ratingCount": 599855,
+              "version": "10.162",
+              "currentVersionReleaseDate": "2026-12-21T09:18:04Z",
+              "formattedPrice": "Gratuit",
+              "screenshotCount": 9,
+              "storeUrl": "https://apps.apple.com/fr/app/revolut-plus-quune-banque/id932493382?uo=4"
+            },
+            "googlePlayLinkDetected": null,
+            "offerPages": [
+              {
+                "requestedUrl": "https://revolut.com/fr-FR/our-pricing-plans/",
+                "finalUrl": "https://www.revolut.com/fr-FR/our-pricing-plans/",
+                "source": "config_hint",
+                "status": 403,
+                "reachable": false,
+                "contentType": "text/html",
+                "isPdf": false,
+                "title": null,
+                "hasStaticPriceTokens": false,
+                "wafSignals": [
+                  "Cloudflare Challenge"
+                ],
+                "latencyMs": 450,
+                "error": null
+              },
+              {
+                "requestedUrl": "https://revolut.com/our-pricing-plans/",
+                "finalUrl": "https://www.revolut.com/our-pricing-plans/",
+                "source": "config_hint",
+                "status": 403,
+                "reachable": false,
+                "contentType": "text/html",
+                "isPdf": false,
+                "title": null,
+                "hasStaticPriceTokens": false,
+                "wafSignals": [
+                  "Cloudflare Challenge"
+                ],
+                "latencyMs": 353,
+                "error": null
+              }
+            ]
+          },
+          "warnings": [
+            "No public pricing/offer page confirmed reachable (https://revolut.com/fr-FR/our-pricing-plans/ -> HTTP 403; https://revolut.com/our-pricing-plans/ -> HTTP 403)."
+          ],
+          "links": [
+            {
+              "label": "Apple App Store (Revolut — Plus qu'une banque)",
+              "url": "https://apps.apple.com/fr/app/revolut-plus-quune-banque/id932493382?uo=4"
+            }
+          ],
+          "error": null
+        }
+      }
+    }
+  ]
+}

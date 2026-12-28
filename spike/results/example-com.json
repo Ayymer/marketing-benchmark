@@ -1,0 +1,262 @@
+{
+  "schemaVersion": "0.1.0",
+  "runLabel": "Custom domains (example.com)",
+  "country": "FR",
+  "startedAt": "2026-12-28T08:43:47.602Z",
+  "totalDurationMs": 987,
+  "zeroKeyRun": true,
+  "sharedApiProbes": {
+    "metaGraphApi": {
+      "endpoint": "https://graph.facebook.com/v21.0/ads_archive",
+      "status": 500,
+      "latencyMs": 376,
+      "zeroKeyWorks": false,
+      "reason": "HTTP 500: {\"error\":{\"message\":\"An unknown error has occurred.\",\"type\":\"OAuthException\",\"code\":1,\"fbtrace_id\":\"Auf-ogH3CIlWWejapTOoHU6\"}}"
+    },
+    "tiktokAdLibApi": {
+      "endpoint": "https://open.tiktokapis.com/v2/research/adlib/ad/query/",
+      "status": 401,
+      "latencyMs": 327,
+      "zeroKeyWorks": false,
+      "reason": "HTTP 401: {\"data\":{},\"error\":{\"code\":\"access_token_invalid\",\"message\":\"The access token is invalid or not found in the request.\",\"log_id\":\"20261228084"
+    }
+  },
+  "dossiers": [
+    {
+      "brand": {
+        "domain": "example.com",
+        "name": "Example",
+        "aliases": [],
+        "hintedOfferPaths": []
+      },
+      "durationMs": 609,
+      "collectors": {
+        "fr_company_registry": {
+          "collectorId": "fr_company_registry",
+          "layer": 1,
+          "status": "partial",
+          "fetchedAt": "2026-12-28T08:43:48.245Z",
+          "latencyMs": 265,
+          "summary": "Unverified/no commercial FR match for \"Example\" (1 raw hits).",
+          "data": {
+            "query": "Example",
+            "totalResults": 1,
+            "matchConfidence": "low",
+            "match": null,
+            "candidates": [
+              {
+                "siren": "894384411",
+                "fullName": "LEAD BY EXAMPLE",
+                "nafCode": "88.99B",
+                "legalFormCode": "9220",
+                "score": 23
+              }
+            ]
+          },
+          "warnings": [
+            "Top candidate \"LEAD BY EXAMPLE\" does not confidently match commercial brand \"Example\" (domain may be non-French or a trade name of a parent entity)."
+          ],
+          "links": [
+            {
+              "label": "Search Annuaire des Entreprises",
+              "url": "https://annuaire-entreprises.data.gouv.fr/rechercher?terme=Example"
+            }
+          ],
+          "error": null
+        },
+        "dns_and_martech": {
+          "collectorId": "dns_and_martech",
+          "layer": 1,
+          "status": "ok",
+          "fetchedAt": "2026-12-28T08:43:48.283Z",
+          "latencyMs": 301,
+          "summary": "DNS OK (DMARC=reject, SPF=yes), HTML 200 (0 MarTech hints), robots=404, sitemap=404",
+          "data": {
+            "dns": {
+              "spfPresent": true,
+              "spfRecord": "v=spf1 -all",
+              "spfIncludes": [],
+              "spfProviders": [],
+              "dmarcPresent": true,
+              "dmarcPolicy": "reject",
+              "dmarcRecord": "v=DMARC1;p=reject;sp=reject;adkim=s;aspf=s",
+              "dkimCommonSelectorsFound": [],
+              "mxHosts": [
+                ""
+              ],
+              "nsHosts": [
+                "hera.ns.cloudflare.com",
+                "elliott.ns.cloudflare.com"
+              ],
+              "txtVerifications": [],
+              "dnsErrors": {}
+            },
+            "infraHints": [
+              "Cloudflare"
+            ],
+            "homepage": {
+              "url": "https://example.com/",
+              "finalUrl": "https://example.com/",
+              "status": 200,
+              "latencyMs": 172,
+              "bytes": 577,
+              "wafSignals": [],
+              "meta": {
+                "title": "Example Domain",
+                "description": null,
+                "ogSiteName": null,
+                "lang": null,
+                "canonical": null
+              },
+              "martechDetected": [],
+              "storeLinks": {
+                "appleAppId": null,
+                "appleUrl": null,
+                "googlePlayId": null,
+                "googlePlayUrl": null
+              },
+              "discoveredOfferLinks": [],
+              "error": null
+            },
+            "robotsTxt": {
+              "status": 404,
+              "reachable": false,
+              "wafSignals": [],
+              "sitemapsDeclared": [],
+              "disallowCount": null,
+              "aiBotsMentioned": []
+            },
+            "sitemap": {
+              "url": "https://example.com/sitemap.xml",
+              "status": 404,
+              "reachable": false,
+              "type": null,
+              "entryCount": null,
+              "wafBlocked": false
+            }
+          },
+          "warnings": [
+            "No DKIM found on 8 common selectors (custom selectors require an observed email header)."
+          ],
+          "links": [
+            {
+              "label": "Homepage",
+              "url": "https://example.com/"
+            }
+          ],
+          "error": null
+        },
+        "eu_dsa_ad_libraries": {
+          "collectorId": "eu_dsa_ad_libraries",
+          "layer": 1,
+          "status": "link_only",
+          "fetchedAt": "2026-12-28T08:43:48.410Z",
+          "latencyMs": 427,
+          "summary": "Link-only in Layer 1: Meta=403/blocked_js_challenge, Google=200/spa_shell_link_only, TikTok=200/spa_shell_link_only.",
+          "data": {
+            "country": "FR",
+            "platforms": {
+              "meta": {
+                "platform": "meta_ad_library",
+                "status": 403,
+                "latencyMs": 143,
+                "automatedExtraction": "blocked_js_challenge",
+                "detail": "HTTP 403 (Meta JS Challenge); browser/token required.",
+                "deepLink": "https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=FR&q=Example&search_type=keyword_unordered",
+                "officialApiZeroKey": {
+                  "endpoint": "https://graph.facebook.com/v21.0/ads_archive",
+                  "status": 500,
+                  "latencyMs": 376,
+                  "zeroKeyWorks": false,
+                  "reason": "HTTP 500: {\"error\":{\"message\":\"An unknown error has occurred.\",\"type\":\"OAuthException\",\"code\":1,\"fbtrace_id\":\"Auf-ogH3CIlWWejapTOoHU6\"}}"
+                }
+              },
+              "google": {
+                "platform": "google_ads_transparency",
+                "status": 200,
+                "latencyMs": 426,
+                "bytes": 2686569,
+                "automatedExtraction": "spa_shell_link_only",
+                "detail": "HTTP 200 (2686569 bytes), client-rendered SPA shell — no static ad count/creatives in raw HTML; usable as verified deep link.",
+                "deepLink": "https://adstransparency.google.com/?region=FR&domain=example.com",
+                "officialApiZeroKey": {
+                  "zeroKeyWorks": false,
+                  "note": "No zero-key REST lookup by domain; EU DSA bulk exports exist via Transparency Report / BigQuery, or live lookup via Layer 2 connector."
+                }
+              },
+              "tiktok": {
+                "platform": "tiktok_commercial_content",
+                "status": 200,
+                "latencyMs": 363,
+                "bytes": 43126,
+                "automatedExtraction": "spa_shell_link_only",
+                "detail": "HTTP 200 (43126 bytes), client-rendered SPA shell — no static ad count/creatives in raw HTML; usable as verified deep link.",
+                "deepLink": "https://library.tiktok.com/ads?region=FR&adv_name=Example",
+                "officialApiZeroKey": {
+                  "endpoint": "https://open.tiktokapis.com/v2/research/adlib/ad/query/",
+                  "status": 401,
+                  "latencyMs": 327,
+                  "zeroKeyWorks": false,
+                  "reason": "HTTP 401: {\"data\":{},\"error\":{\"code\":\"access_token_invalid\",\"message\":\"The access token is invalid or not found in the request.\",\"log_id\":\"20261228084"
+                }
+              }
+            }
+          },
+          "warnings": [
+            "Zero-key server-side ad creative extraction is not available across Meta (403 JS challenge + OAuth API), Google (SPA shell), or TikTok (SPA shell + OAuth API). Layer 1 provides verified deep-link URLs; Layer 2 BYOK connectors (Meta Graph token, TikTok Research API, Apify/Treg) unlock counts & creatives."
+          ],
+          "links": [
+            {
+              "label": "Meta Ad Library (FR)",
+              "url": "https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=FR&q=Example&search_type=keyword_unordered"
+            },
+            {
+              "label": "Google Ads Transparency (FR)",
+              "url": "https://adstransparency.google.com/?region=FR&domain=example.com"
+            },
+            {
+              "label": "TikTok Commercial Library (FR)",
+              "url": "https://library.tiktok.com/ads?region=FR&adv_name=Example"
+            }
+          ],
+          "error": null
+        },
+        "app_and_offers": {
+          "collectorId": "app_and_offers",
+          "layer": 1,
+          "status": "partial",
+          "fetchedAt": "2026-12-28T08:43:48.589Z",
+          "latencyMs": 179,
+          "summary": "No iOS app matched | Offer page unreachable (404)",
+          "data": {
+            "itunesApiStatus": 200,
+            "iosApp": null,
+            "googlePlayLinkDetected": null,
+            "offerPages": [
+              {
+                "requestedUrl": "https://example.com/pricing",
+                "finalUrl": "https://example.com/pricing",
+                "source": "generic_fallback",
+                "status": 404,
+                "reachable": false,
+                "contentType": "text/html",
+                "isPdf": false,
+                "title": null,
+                "hasStaticPriceTokens": false,
+                "wafSignals": [],
+                "latencyMs": 40,
+                "error": null
+              }
+            ]
+          },
+          "warnings": [
+            "No confident iOS app match for \"Example\" in store=fr (raw hits=5).",
+            "No public pricing/offer page confirmed reachable (https://example.com/pricing -> HTTP 404)."
+          ],
+          "links": [],
+          "error": null
+        }
+      }
+    }
+  ]
+}

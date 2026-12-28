@@ -1,0 +1,24 @@
+# Dependencies
+/node_modules
+/.pnp
+.pnp.*
+
+# Next.js
+/.next/
+/out/
+
+# Local data & secrets (never commit DB or vault keys)
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.key
+.env
+.env.local
+.env*.local
+
+# Logs & misc
+npm-debug.log*
+.DS_Store
+*.tsbuildinfo
+next-env.d.ts
