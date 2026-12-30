@@ -153,6 +153,12 @@ export function loadAvailablePresets(): PresetDefinition[] {
 export function hydrateObservationRow(
   row: typeof observations.$inferSelect
 ): ObservationRecord {
+  const parsedEvidence = safeJsonParse<unknown>(row.evidenceJson, {});
+  const parsedTypedValue = safeJsonParse<unknown>(row.typedValueJson, {});
+  const parsedWarnings = safeJsonParse<unknown>(row.warningsJson, []);
+  const parsedLinks = safeJsonParse<unknown>(row.linksJson, []);
+  const parsedError = safeJsonParse<unknown>(row.errorJson, null);
+
   return {
     id: row.id,
     runId: row.runId,
@@ -165,16 +171,43 @@ export function hydrateObservationRow(
     latencyMs: row.latencyMs,
     cached: Boolean(row.cached),
     costUsd: row.costUsd,
-    evidence: safeJsonParse<ObservationEvidence>(row.evidenceJson, {}),
-    typedValue: safeJsonParse<Record<string, unknown>>(row.typedValueJson, {}),
-    warnings: safeJsonParse<string[]>(row.warningsJson, []),
-    links: safeJsonParse<ObservationLink[]>(row.linksJson, []),
-    error: safeJsonParse<ObservationError | null>(row.errorJson, null),
+    evidence:
+      parsedEvidence && typeof parsedEvidence === "object" && !Array.isArray(parsedEvidence)
+        ? (parsedEvidence as ObservationEvidence)
+        : {},
+    typedValue:
+      parsedTypedValue && typeof parsedTypedValue === "object" && !Array.isArray(parsedTypedValue)
+        ? (parsedTypedValue as Record<string, unknown>)
+        : {},
+    warnings: Array.isArray(parsedWarnings)
+      ? parsedWarnings.filter((w): w is string => typeof w === "string")
+      : [],
+    links: Array.isArray(parsedLinks)
+      ? parsedLinks.filter(
+          (l): l is ObservationLink =>
+            Boolean(l && typeof l === "object" && !Array.isArray(l))
+        )
+      : [],
+    error:
+      parsedError && typeof parsedError === "object" && !Array.isArray(parsedError)
+        ? (parsedError as ObservationError)
+        : null,
     fetchedAt: row.fetchedAt,
   };
 }
 
 export function hydrateRunRow(row: typeof runs.$inferSelect): RunSummary {
+  const rawProgress = safeJsonParse<unknown>(row.progressJson, null);
+  const progressObj =
+    rawProgress && typeof rawProgress === "object" && !Array.isArray(rawProgress)
+      ? (rawProgress as Partial<RunProgress>)
+      : {};
+  const rawSnapshot = safeJsonParse<unknown>(row.inputsSnapshotJson, null);
+  const snapObj =
+    rawSnapshot && typeof rawSnapshot === "object" && !Array.isArray(rawSnapshot)
+      ? (rawSnapshot as Partial<RunInputsSnapshot>)
+      : {};
+
   return {
     id: row.id,
     projectId: row.projectId,
@@ -183,17 +216,20 @@ export function hydrateRunRow(row: typeof runs.$inferSelect): RunSummary {
     quotedCostUsd: row.quotedCostUsd,
     actualCostUsd: row.actualCostUsd,
     costStatus: row.costStatus,
-    progress: safeJsonParse<RunProgress>(row.progressJson, {
-      totalTasks: 0,
-      completedTasks: 0,
-    }),
-    inputsSnapshot: safeJsonParse<RunInputsSnapshot>(row.inputsSnapshotJson, {
-      projectId: row.projectId,
-      projectName: "",
-      country: "FR",
-      capturedAt: row.startedAt,
-      brands: [],
-    }),
+    progress: {
+      totalTasks: typeof progressObj.totalTasks === "number" ? progressObj.totalTasks : 0,
+      completedTasks:
+        typeof progressObj.completedTasks === "number" ? progressObj.completedTasks : 0,
+      ...(progressObj.currentBrand ? { currentBrand: progressObj.currentBrand } : {}),
+      ...(progressObj.currentStep ? { currentStep: progressObj.currentStep } : {}),
+    },
+    inputsSnapshot: {
+      projectId: typeof snapObj.projectId === "string" ? snapObj.projectId : row.projectId,
+      projectName: typeof snapObj.projectName === "string" ? snapObj.projectName : "",
+      country: typeof snapObj.country === "string" ? snapObj.country : "FR",
+      capturedAt: typeof snapObj.capturedAt === "string" ? snapObj.capturedAt : row.startedAt,
+      brands: Array.isArray(snapObj.brands) ? snapObj.brands : [],
+    },
     startedAt: row.startedAt,
     completedAt: row.completedAt,
   };
@@ -836,29 +872,59 @@ export async function getProjectDetail(
           (o) => o.brandId === brand.id && o.capability === "offers_pricing"
         ) as ObservationRecord<OffersPricingValue> | undefined;
 
-        const snapBrand = run.inputsSnapshot.brands.find((b) => b.id === brand.id);
+        const snapBrand = Array.isArray(run.inputsSnapshot?.brands)
+          ? run.inputsSnapshot.brands.find((b) => b && b.id === brand.id)
+          : undefined;
         const messagingSourceUrl =
           normalizeComparableUrl(
             snapBrand?.overrides?.entryUrl || msgObs?.typedValue?.sourceUrl,
             brand.domain
           ) || null;
 
+        const rawRating = appObs?.typedValue?.iosApp?.rating;
+        const appRating =
+          typeof rawRating === "number" && Number.isFinite(rawRating)
+            ? rawRating
+            : typeof rawRating === "string" && Number.isFinite(Number(rawRating))
+              ? Number(rawRating)
+              : null;
+        const rawRatingCount = appObs?.typedValue?.iosApp?.ratingCount;
+        const appRatingCount =
+          typeof rawRatingCount === "number" && Number.isFinite(rawRatingCount)
+            ? rawRatingCount
+            : typeof rawRatingCount === "string" && Number.isFinite(Number(rawRatingCount))
+              ? Number(rawRatingCount)
+              : null;
+        const offerPages = Array.isArray(offerObs?.typedValue?.offerPages)
+          ? offerObs.typedValue.offerPages.filter(
+              (p) => Boolean(p && typeof p === "object")
+            )
+          : [];
+
         brandTrends[brand.id].push({
           runId: run.id,
           startedAt: run.startedAt,
-          appRating: appObs?.typedValue?.iosApp?.rating ?? null,
-          appRatingCount: appObs?.typedValue?.iosApp?.ratingCount ?? null,
-          appVersion: appObs?.typedValue?.iosApp?.version ?? null,
+          appRating,
+          appRatingCount,
+          appVersion:
+            typeof appObs?.typedValue?.iosApp?.version === "string"
+              ? appObs.typedValue.iosApp.version
+              : null,
           messagingStatus: msgObs?.status ?? null,
           messagingSourceUrl,
           messagingProvider: msgObs?.provider ?? null,
           messagingSchemaVersion: msgObs?.schemaVersion ?? null,
-          h1Count: msgObs?.typedValue?.h1Claims?.length ?? 0,
-          ctaCount: msgObs?.typedValue?.topCtas?.length ?? 0,
-          promoCount: msgObs?.typedValue?.promoSnippets?.length ?? 0,
+          h1Count: Array.isArray(msgObs?.typedValue?.h1Claims)
+            ? msgObs.typedValue.h1Claims.length
+            : 0,
+          ctaCount: Array.isArray(msgObs?.typedValue?.topCtas)
+            ? msgObs.typedValue.topCtas.length
+            : 0,
+          promoCount: Array.isArray(msgObs?.typedValue?.promoSnippets)
+            ? msgObs.typedValue.promoSnippets.length
+            : 0,
           contentHash: msgObs?.status === "ok" ? msgObs.typedValue?.contentHash ?? null : null,
-          reachableOffers:
-            offerObs?.typedValue?.offerPages?.filter((p) => p.reachable).length ?? 0,
+          reachableOffers: offerPages.filter((p) => Boolean(p.reachable)).length,
         });
       }
     }
