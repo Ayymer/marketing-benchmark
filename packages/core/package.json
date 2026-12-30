@@ -12,6 +12,10 @@
       "types": "./dist/db/index.d.ts",
       "import": "./dist/db/index.js"
     },
+    "./db/schema": {
+      "types": "./dist/db/schema/index.d.ts",
+      "import": "./dist/db/schema/index.js"
+    },
     "./testing": {
       "types": "./dist/testing/pg-harness.d.ts",
       "import": "./dist/testing/pg-harness.js"
@@ -25,7 +29,8 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "db:generate": "drizzle-kit generate --config ./drizzle.config.ts"
   },
   "dependencies": {
     "drizzle-orm": "^0.43.1",
@@ -36,6 +41,7 @@
   "devDependencies": {
     "@types/node": "^22.15.18",
     "@types/pg": "^8.11.11",
+    "drizzle-kit": "^0.31.11",
     "typescript": "^5.8.3",
     "vitest": "^3.1.3"
   }

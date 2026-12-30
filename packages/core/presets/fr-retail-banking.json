@@ -1,0 +1,42 @@
+{
+  "id": "fr-retail-banking-demo",
+  "label": "French Retail & Online Banking (Demo Preset)",
+  "description": "Public demo configuration only. The core tool accepts any 1-6 domains in any sector.",
+  "country": "FR",
+  "brands": [
+    {
+      "domain": "boursobank.com",
+      "name": "BoursoBank",
+      "aliases": ["Boursorama"],
+      "hintedOfferPaths": ["/tarifs", "/banque/tarifs"]
+    },
+    {
+      "domain": "fortuneo.fr",
+      "name": "Fortuneo",
+      "aliases": ["Arkea Direct Bank"],
+      "hintedOfferPaths": ["/tarifs", "/compte-bancaire"]
+    },
+    {
+      "domain": "hellobank.fr",
+      "name": "Hello bank!",
+      "aliases": ["Hello bank"],
+      "hintedOfferPaths": ["/fr/offre/", "/fr/tarifs/"]
+    },
+    {
+      "domain": "revolut.com",
+      "name": "Revolut",
+      "aliases": ["Revolut Bank"],
+      "hintedOfferPaths": ["/fr-FR/our-pricing-plans/", "/our-pricing-plans/"]
+    },
+    {
+      "domain": "axa.fr",
+      "name": "AXA Banque",
+      "aliases": ["AXA Banque France"],
+      "entryUrl": "https://www.axa.fr/compte-bancaire.html",
+      "hintedOfferPaths": [
+        "/compte-bancaire.html",
+        "/particuliers/banque/tarification.html"
+      ]
+    }
+  ]
+}

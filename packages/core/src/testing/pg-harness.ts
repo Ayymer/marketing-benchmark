@@ -308,9 +308,18 @@ export async function createPgTestHarness(
     return fullName;
   };
 
+  const assertActive = (): void => {
+    if (tornDown || teardownInFlight) {
+      throw new Error(
+        `PgTestHarness for "${suiteSchema}" is tearing down or already torn down.`,
+      );
+    }
+  };
+
   const createTrackedPool = (
     overrides?: Omit<PgPoolOptions, "connectionString" | "searchPath">,
   ): pg.Pool => {
+    assertActive();
     const nextPool = createPgPool({
       max: 4,
       application_name: `perca_auxpool_${suiteHex.slice(0, 8)}`,
@@ -325,6 +334,7 @@ export async function createPgTestHarness(
   const createTrackedClient = async (
     overrides?: Omit<PgClientOptions, "connectionString" | "searchPath">,
   ): Promise<pg.Client> => {
+    assertActive();
     const client = createPgClient({
       application_name: `perca_client_${suiteHex.slice(0, 8)}`,
       ...overrides,
@@ -332,6 +342,10 @@ export async function createPgTestHarness(
       searchPath,
     });
     await client.connect();
+    if (tornDown || teardownInFlight) {
+      await client.end().catch(() => undefined);
+      assertActive();
+    }
     auxClients.add(client);
     return client;
   };
@@ -339,6 +353,7 @@ export async function createPgTestHarness(
   const createListenClient = async (
     overrides?: Omit<PgClientOptions, "connectionString" | "searchPath">,
   ): Promise<pg.Client> => {
+    assertActive();
     const client = createPgClient({
       application_name: `perca_listen_${suiteHex.slice(0, 8)}`,
       ...overrides,
@@ -346,11 +361,16 @@ export async function createPgTestHarness(
       searchPath,
     });
     await client.connect();
+    if (tornDown || teardownInFlight) {
+      await client.end().catch(() => undefined);
+      assertActive();
+    }
     listenClients.add(client);
     return client;
   };
 
   const runMigrations = async (migrationsFolder: string): Promise<void> => {
+    assertActive();
     const migrationClient = createPgClient({
       connectionString,
       searchPath,
@@ -358,6 +378,9 @@ export async function createPgTestHarness(
     });
     await migrationClient.connect();
     try {
+      if (tornDown || teardownInFlight) {
+        assertActive();
+      }
       const db = drizzle(migrationClient);
       await migrate(db, {
         migrationsFolder,
@@ -372,6 +395,7 @@ export async function createPgTestHarness(
   const startPgBoss = async (
     overrides?: PgTestBossOverrides,
   ): Promise<PgBoss> => {
+    assertActive();
     if (overrides && typeof overrides === "object") {
       const forbiddenKeys = ["db", "schema", "connectionString"] as const;
       for (const key of forbiddenKeys) {
@@ -416,6 +440,19 @@ export async function createPgTestHarness(
     } catch (error) {
       await bossPool.end().catch(() => undefined);
       throw error;
+    }
+
+    if (tornDown || teardownInFlight) {
+      await boss
+        .stop({
+          graceful: true,
+          timeout: 10_000,
+          close: true,
+          wait: true,
+        })
+        .catch(() => undefined);
+      await bossPool.end().catch(() => undefined);
+      assertActive();
     }
 
     bossEntries.add({
