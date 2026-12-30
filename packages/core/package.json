@@ -39,6 +39,10 @@
     "./media": {
       "types": "./dist/media/index.d.ts",
       "import": "./dist/media/index.js"
+    },
+    "./paid": {
+      "types": "./dist/paid/index.d.ts",
+      "import": "./dist/paid/index.js"
     }
   },
   "scripts": {

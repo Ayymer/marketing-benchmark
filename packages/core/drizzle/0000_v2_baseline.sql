@@ -437,6 +437,7 @@ CREATE TABLE "paid_operation_attempts" (
 	"dispatched_at" timestamp with time zone,
 	"completed_at" timestamp with time zone,
 	"lease_expires_at" timestamp with time zone NOT NULL,
+	"resolution_audit_json" jsonb,
 	CONSTRAINT "uq_paid_op_attempts_ws_key_id" UNIQUE("workspace_id","operation_key","id"),
 	CONSTRAINT "uq_paid_op_attempts_token_key" UNIQUE("approval_token_id","operation_key"),
 	CONSTRAINT "chk_paid_op_attempts_run_requires_project" CHECK ("paid_operation_attempts"."run_id" IS NULL OR "paid_operation_attempts"."project_id" IS NOT NULL),
@@ -458,6 +459,7 @@ CREATE TABLE "paid_operations" (
 	"started_at" timestamp with time zone NOT NULL,
 	"updated_at" timestamp with time zone NOT NULL,
 	"expires_at" timestamp with time zone NOT NULL,
+	"resolution_audit_json" jsonb,
 	CONSTRAINT "pk_paid_operations" PRIMARY KEY("workspace_id","operation_key"),
 	CONSTRAINT "chk_paid_operations_run_requires_project" CHECK ("paid_operations"."run_id" IS NULL OR "paid_operations"."project_id" IS NOT NULL),
 	CONSTRAINT "chk_paid_operations_status" CHECK ("paid_operations"."status" IN ('in_flight', 'completed', 'uncertain', 'failed_not_charged'))

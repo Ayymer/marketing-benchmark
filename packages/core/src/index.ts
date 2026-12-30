@@ -1,6 +1,7 @@
 export * from "./db/index.js";
 export * from "./media/index.js";
 export * from "./net/index.js";
+export * from "./paid/index.js";
 export * from "./ports/index.js";
 export * from "./presets/index.js";
 export * from "./services/index.js";

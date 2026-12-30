@@ -6,6 +6,7 @@ import {
   foreignKey,
   index,
   integer,
+  jsonb,
   pgTable,
   primaryKey,
   text,
@@ -113,6 +114,10 @@ export const paidOperationAttempts = pgTable(
     leaseExpiresAt: timestamp("lease_expires_at", {
       withTimezone: true,
     }).notNull(),
+    resolutionAuditJson: jsonb("resolution_audit_json").$type<Record<
+      string,
+      unknown
+    > | null>(),
   },
   (table) => [
     unique("uq_paid_op_attempts_ws_key_id").on(
@@ -175,6 +180,10 @@ export const paidOperations = pgTable(
     startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    resolutionAuditJson: jsonb("resolution_audit_json").$type<Record<
+      string,
+      unknown
+    > | null>(),
   },
   (table) => [
     primaryKey({

@@ -28,6 +28,15 @@ const MAX_PG_CHANNEL_LENGTH = 63;
 
 const SHARED_EXTENSIONS_ADVISORY_LOCK_KEY = "perca_m1a_shared_extensions_init";
 
+class HarnessTeardownAbortError extends Error {
+  constructor(suiteSchema: string) {
+    super(
+      `PgTestHarness for "${suiteSchema}" is tearing down or already torn down.`,
+    );
+    this.name = "HarnessTeardownAbortError";
+  }
+}
+
 export function resolveTestDatabaseUrl(override?: string): string {
   return (
     override ??
@@ -279,6 +288,8 @@ export async function createPgTestHarness(
   const listenClients = new Set<pg.Client>();
   const auxClients = new Set<pg.Client>();
   const pools = new Set<pg.Pool>();
+  const inFlightMigrations = new Set<Promise<void>>();
+  const inFlightBossStarts = new Set<Promise<unknown>>();
 
   const pool = createPgPool({
     connectionString,
@@ -310,9 +321,7 @@ export async function createPgTestHarness(
 
   const assertActive = (): void => {
     if (tornDown || teardownInFlight) {
-      throw new Error(
-        `PgTestHarness for "${suiteSchema}" is tearing down or already torn down.`,
-      );
+      throw new HarnessTeardownAbortError(suiteSchema);
     }
   };
 
@@ -371,24 +380,33 @@ export async function createPgTestHarness(
 
   const runMigrations = async (migrationsFolder: string): Promise<void> => {
     assertActive();
-    const migrationClient = createPgClient({
-      connectionString,
-      searchPath,
-      application_name: `perca_migrate_${suiteHex.slice(0, 8)}`,
-    });
-    await migrationClient.connect();
-    try {
-      if (tornDown || teardownInFlight) {
-        assertActive();
-      }
-      const db = drizzle(migrationClient);
-      await migrate(db, {
-        migrationsFolder,
-        migrationsSchema: migrationsConfig.migrationsSchema,
-        migrationsTable: migrationsConfig.migrationsTable,
+    const task = (async () => {
+      const migrationClient = createPgClient({
+        connectionString,
+        searchPath,
+        application_name: `perca_migrate_${suiteHex.slice(0, 8)}`,
       });
+      await migrationClient.connect();
+      try {
+        if (tornDown || teardownInFlight) {
+          assertActive();
+        }
+        const db = drizzle(migrationClient);
+        await migrate(db, {
+          migrationsFolder,
+          migrationsSchema: migrationsConfig.migrationsSchema,
+          migrationsTable: migrationsConfig.migrationsTable,
+        });
+      } finally {
+        await migrationClient.end();
+      }
+    })();
+
+    inFlightMigrations.add(task);
+    try {
+      await task;
     } finally {
-      await migrationClient.end();
+      inFlightMigrations.delete(task);
     }
   };
 
@@ -407,61 +425,83 @@ export async function createPgTestHarness(
       }
     }
 
-    const bossPool = createPgPool({
-      connectionString,
-      searchPath,
-      max: overrides?.max ?? 2,
-      application_name:
-        overrides?.application_name ?? `perca_boss_${suiteHex.slice(0, 8)}`,
-    });
+    const task = (async () => {
+      const bossPool = createPgPool({
+        connectionString,
+        searchPath,
+        max: overrides?.max ?? 2,
+        application_name:
+          overrides?.application_name ?? `perca_boss_${suiteHex.slice(0, 8)}`,
+      });
 
-    const bossDb: PgBoss.Db = {
-      async executeSql(text: string, values?: unknown[]) {
-        const result = await bossPool.query(text, values);
-        return { rows: result.rows };
-      },
-    };
+      const bossDb: PgBoss.Db = {
+        async executeSql(text: string, values?: unknown[]) {
+          const result = await bossPool.query(text, values);
+          return { rows: result.rows };
+        },
+      };
 
-    let boss: PgBoss;
+      let boss: PgBoss;
+      try {
+        boss = new PgBoss({
+          max: 2,
+          supervise: false,
+          schedule: false,
+          application_name: `perca_boss_${suiteHex.slice(0, 8)}`,
+          ...overrides,
+          schema: pgBossSchema,
+          db: bossDb,
+        });
+        boss.on("error", () => {
+          // Prevent unhandled EventEmitter errors during teardown races.
+        });
+        await boss.start();
+      } catch (error) {
+        await bossPool.end().catch(() => undefined);
+        throw error;
+      }
+
+      if (tornDown || teardownInFlight) {
+        const cleanupErrors: unknown[] = [];
+        try {
+          await boss.stop({
+            graceful: true,
+            timeout: 10_000,
+            close: true,
+            wait: true,
+          });
+        } catch (stopError) {
+          cleanupErrors.push(stopError);
+        }
+        try {
+          await bossPool.end();
+        } catch (endError) {
+          cleanupErrors.push(endError);
+        }
+        if (cleanupErrors.length > 0) {
+          throw new AggregateError(
+            cleanupErrors,
+            `Failed to clean up pg-boss instance during teardown for "${suiteSchema}".`,
+          );
+        }
+        assertActive();
+      }
+
+      bossEntries.add({
+        boss,
+        pool: bossPool,
+        stopped: false,
+        poolClosed: false,
+      });
+      return boss;
+    })();
+
+    inFlightBossStarts.add(task);
     try {
-      boss = new PgBoss({
-        max: 2,
-        supervise: false,
-        schedule: false,
-        application_name: `perca_boss_${suiteHex.slice(0, 8)}`,
-        ...overrides,
-        schema: pgBossSchema,
-        db: bossDb,
-      });
-      boss.on("error", () => {
-        // Prevent unhandled EventEmitter errors during teardown races.
-      });
-      await boss.start();
-    } catch (error) {
-      await bossPool.end().catch(() => undefined);
-      throw error;
+      return await task;
+    } finally {
+      inFlightBossStarts.delete(task);
     }
-
-    if (tornDown || teardownInFlight) {
-      await boss
-        .stop({
-          graceful: true,
-          timeout: 10_000,
-          close: true,
-          wait: true,
-        })
-        .catch(() => undefined);
-      await bossPool.end().catch(() => undefined);
-      assertActive();
-    }
-
-    bossEntries.add({
-      boss,
-      pool: bossPool,
-      stopped: false,
-      poolClosed: false,
-    });
-    return boss;
   };
 
   const withTransaction = async <T>(
@@ -548,6 +588,25 @@ export async function createPgTestHarness(
 
   const runTeardown = async (): Promise<void> => {
     const errors: unknown[] = [];
+
+    // 0. Explicitly await any in-flight runMigrations() and startPgBoss()
+    //    promises before stopping pg-boss, closing pools, or dropping schemas.
+    //    Ignore only expected HarnessTeardownAbortError cancellations; surface
+    //    genuine startup, migration, or cleanup failures.
+    while (inFlightMigrations.size > 0 || inFlightBossStarts.size > 0) {
+      const settled = await Promise.allSettled([
+        ...inFlightMigrations,
+        ...inFlightBossStarts,
+      ]);
+      for (const result of settled) {
+        if (
+          result.status === "rejected" &&
+          !(result.reason instanceof HarnessTeardownAbortError)
+        ) {
+          errors.push(result.reason);
+        }
+      }
+    }
 
     // 1. Stop and drain all pg-boss instances, then close each owned bossPool.
     for (const entry of [...bossEntries]) {
