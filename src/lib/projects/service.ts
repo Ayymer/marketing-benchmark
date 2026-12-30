@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { asc, desc, eq, inArray } from "drizzle-orm";
 import { getDb, reconcileStaleRunsForDb, type AppDb } from "@/db";
@@ -10,7 +11,12 @@ import {
   normalizeComparableUrl,
   type HomepageMessagingDiff,
 } from "../diff/engine";
-import { SsrfBlockedError, validatePublicUrl, type DnsLookupFn } from "../net/ssrf";
+import {
+  checkPublicIp,
+  SsrfBlockedError,
+  validatePublicUrl,
+  type DnsLookupFn,
+} from "../net/ssrf";
 import {
   escapeMarkdownCode,
   escapeMarkdownText,
@@ -450,6 +456,78 @@ export async function updateProject(
   return true;
 }
 
+const PRIVATE_OR_LOCAL_DOMAIN_SUFFIXES = [
+  ".localhost",
+  ".local",
+  ".localdomain",
+  ".internal",
+  ".home.arpa",
+  ".lan",
+  ".intranet",
+  ".corp",
+];
+
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
+
+function validatePublicAdvertiserDomain(rawDomain: string): string {
+  const normalized = normalizeDomain(rawDomain);
+  let canonicalHost = normalized;
+  try {
+    canonicalHost = new URL(`https://${normalized}`).hostname
+      .toLowerCase()
+      .replace(/^\[|\]$/g, "");
+  } catch {
+    throw new Error("Invalid googleAdvertiserDomain format.");
+  }
+
+  // Reject abbreviated/integer IPv4 (e.g. 127.1, 127.0.1, 0, 0.0, 2130706433) and any IP literal
+  if (
+    net.isIP(normalized) !== 0 ||
+    net.isIP(canonicalHost) !== 0 ||
+    /(?:^|\.)\d+$/.test(normalized)
+  ) {
+    const candidateIp = net.isIP(canonicalHost) !== 0 ? canonicalHost : normalized;
+    const ipCheck =
+      net.isIP(candidateIp) !== 0 ? checkPublicIp(candidateIp) : { allowed: false };
+    if (!ipCheck.allowed) {
+      throw new Error(
+        "googleAdvertiserDomain must be a public domain (loopback and private IP addresses are not allowed)."
+      );
+    }
+    throw new Error(
+      "googleAdvertiserDomain must be a public domain name, not an IP address."
+    );
+  }
+
+  if (
+    normalized === "localhost" ||
+    canonicalHost === "localhost" ||
+    normalized === "metadata.google.internal" ||
+    canonicalHost === "metadata.google.internal" ||
+    PRIVATE_OR_LOCAL_DOMAIN_SUFFIXES.some(
+      (suffix) => normalized.endsWith(suffix) || canonicalHost.endsWith(suffix)
+    )
+  ) {
+    throw new Error(
+      "googleAdvertiserDomain must be a public domain (loopback and private/internal domains are not allowed)."
+    );
+  }
+  return normalized;
+}
+
+function validateAdvertiserNameField(
+  rawValue: string,
+  fieldLabel: string
+): string | null {
+  if (CONTROL_CHARS_RE.test(rawValue)) {
+    throw new Error(
+      `${fieldLabel} must not contain control characters.`
+    );
+  }
+  const trimmed = rawValue.trim();
+  return trimmed || null;
+}
+
 export async function validateAndNormalizeEntryUrl(
   rawUrl: string | null | undefined,
   options: { dnsLookup?: DnsLookupFn } = {}
@@ -460,7 +538,7 @@ export async function validateAndNormalizeEntryUrl(
   const sanitized = sanitizeHttpUrl(trimmed);
   if (!sanitized) {
     throw new SsrfBlockedError(
-      trimmed,
+      "[redacted-url]",
       "Only public http:// or https:// URLs without embedded credentials are allowed"
     );
   }
@@ -481,7 +559,7 @@ export async function validateAndNormalizeOfferUrls(
     const sanitized = sanitizeHttpUrl(trimmed);
     if (!sanitized) {
       throw new SsrfBlockedError(
-        trimmed,
+        "[redacted-url]",
         "Pinned Offer URL rejected: only public http:// or https:// URLs without embedded credentials are allowed"
       );
     }
@@ -1064,6 +1142,24 @@ export async function updateBrandOverrides(
       throw new Error(extracted.error);
     }
     merged.metaPageId = extracted.pageId;
+  }
+  if (typeof merged.googleAdvertiserDomain === "string") {
+    const trimmed = merged.googleAdvertiserDomain.trim();
+    merged.googleAdvertiserDomain = trimmed
+      ? validatePublicAdvertiserDomain(trimmed)
+      : null;
+  }
+  if (typeof merged.tiktokAdvertiserQuery === "string") {
+    merged.tiktokAdvertiserQuery = validateAdvertiserNameField(
+      merged.tiktokAdvertiserQuery,
+      "tiktokAdvertiserQuery"
+    );
+  }
+  if (typeof merged.linkedinAdvertiserName === "string") {
+    merged.linkedinAdvertiserName = validateAdvertiserNameField(
+      merged.linkedinAdvertiserName,
+      "linkedinAdvertiserName"
+    );
   }
 
   if ("adTopicFilter" in overridesPatch) {

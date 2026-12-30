@@ -31,6 +31,16 @@ import {
   formatCompactNumber,
 } from "./campaign-insights";
 import {
+  normalizeCampaignChannel,
+  normalizeCampaignFormat,
+  normalizeCampaignProvenance,
+  normalizeCampaignSourceType,
+  normalizeCampaignTargetSegment,
+  normalizeCampaignTheme,
+  normalizeConfidenceScore,
+  normalizeCountryCode,
+} from "./campaign-taxonomy";
+import {
   sanitizeAdsArray,
   type CampaignRecord,
 } from "./campaigns-service";
@@ -874,10 +884,18 @@ export async function getProjectFeed(
         startDate: row.startDate,
         endDate: row.endDate,
         estimatedReach: row.estimatedReach,
-        sourceType:
-          row.sourceType === "treg_meta_ads" || row.sourceType === "hybrid"
-            ? row.sourceType
-            : "manual",
+        sourceType: normalizeCampaignSourceType(row.sourceType, "manual"),
+        channel: normalizeCampaignChannel(row.channel, "meta"),
+        country: normalizeCountryCode(row.country, "FR"),
+        format: normalizeCampaignFormat(row.format, "image"),
+        theme: normalizeCampaignTheme(row.theme, "other"),
+        targetSegment: normalizeCampaignTargetSegment(
+          row.targetSegment,
+          "general_brand"
+        ),
+        provenance: normalizeCampaignProvenance(row.provenance, "observed"),
+        confidenceScore: normalizeConfidenceScore(row.confidenceScore),
+        sourceCitations: [],
         ads,
         lockedFields: [],
         linkedOffers: [],

@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { getDb, type AppDb } from "@/db";
 import {
   campaigns,
@@ -8,7 +8,13 @@ import {
   offerCampaigns,
   offers,
   projectBrands,
+  projects,
 } from "@/db/schema";
+import {
+  cacheCampaignAdsMedia,
+  lookupCachedMediaByUrls,
+  type MediaCacheDeps,
+} from "../media/media-cache-service";
 import { sanitizeHttpUrl } from "../net/url-sanitize";
 import type {
   BrandOverrides,
@@ -18,6 +24,7 @@ import type {
 } from "../types";
 import { safeJsonParse } from "../utils";
 import {
+  analyzeCampaign,
   containsEmbeddedTrackerHost,
   deduplicateCampaignAds,
   formatCompactNumber,
@@ -26,14 +33,67 @@ import {
   isOpaqueOrNumericToken,
   normalizeBucketTitleKey,
   sanitizeCampaignFallbackText,
+  sortAnalyzedCampaigns,
+  summarizeCampaignPortfolio,
+  type AnalyzedCampaign,
+  type CampaignPortfolioSummary,
+  type CampaignSortKey,
 } from "./campaign-insights";
+import {
+  ACTIVATION_CHANNELS,
+  CAMPAIGN_CHANNELS,
+  CAMPAIGN_FORMATS,
+  CAMPAIGN_PROVENANCES,
+  CAMPAIGN_SOURCE_TYPES,
+  CAMPAIGN_TARGET_SEGMENTS,
+  CAMPAIGN_THEMES,
+  defaultFormatForActivationChannel,
+  inferCampaignFormatFromAds,
+  inferCampaignThemeFromText,
+  inferTargetSegmentFromText,
+  isActivationChannel,
+  normalizeCampaignChannel,
+  normalizeCampaignFormat,
+  normalizeCampaignProvenance,
+  normalizeCampaignSourceType,
+  normalizeCampaignTargetSegment,
+  normalizeCampaignTheme,
+  normalizeConfidenceScore,
+  normalizeCountryCode,
+  type ActivationChannel,
+  type CampaignChannel,
+  type CampaignFormat,
+  type CampaignProvenance,
+  type CampaignSourceType,
+  type CampaignTargetSegment,
+  type CampaignTheme,
+} from "./campaign-taxonomy";
+import { validateLibraryCitations } from "./libraries-service";
+import type { LibraryCitation } from "./libraries-types";
 
 export {
+  ACTIVATION_CHANNELS,
+  CAMPAIGN_CHANNELS,
+  CAMPAIGN_FORMATS,
+  CAMPAIGN_PROVENANCES,
+  CAMPAIGN_SOURCE_TYPES,
+  CAMPAIGN_TARGET_SEGMENTS,
+  CAMPAIGN_THEMES,
   containsEmbeddedTrackerHost,
   isAdTrackerOrRedirectUrl,
   isCleanCampaignTitleCandidate,
   normalizeBucketTitleKey,
   sanitizeCampaignFallbackText,
+};
+
+export type {
+  ActivationChannel,
+  CampaignChannel,
+  CampaignFormat,
+  CampaignProvenance,
+  CampaignSourceType,
+  CampaignTargetSegment,
+  CampaignTheme,
 };
 
 export type CampaignLockableField =
@@ -46,7 +106,12 @@ export type CampaignLockableField =
   | "landingUrl"
   | "startDate"
   | "endDate"
-  | "estimatedReach";
+  | "estimatedReach"
+  | "channel"
+  | "country"
+  | "format"
+  | "theme"
+  | "targetSegment";
 
 export const CAMPAIGN_LOCKABLE_FIELDS: CampaignLockableField[] = [
   "name",
@@ -59,6 +124,11 @@ export const CAMPAIGN_LOCKABLE_FIELDS: CampaignLockableField[] = [
   "startDate",
   "endDate",
   "estimatedReach",
+  "channel",
+  "country",
+  "format",
+  "theme",
+  "targetSegment",
 ];
 
 export interface CampaignAdCard {
@@ -74,6 +144,16 @@ export interface CampaignAdCard {
   collationCount?: number | null;
   imageUrls?: string[];
   videoPreviewUrl?: string | null;
+  videoHdUrl?: string | null;
+  videoSdUrl?: string | null;
+  videoUrl?: string | null;
+  videoHeight?: number | null;
+  cachedImageAssetIds?: string[];
+  cachedImageUrls?: string[];
+  cachedThumbnailAssetId?: string | null;
+  cachedThumbnailUrl?: string | null;
+  cachedVideoAssetId?: string | null;
+  cachedVideoUrl?: string | null;
   landingUrl?: string | null;
   impressionRank?: number | null;
   isEuDsaEligible?: boolean | null;
@@ -101,7 +181,15 @@ export interface CampaignRecord {
   startDate: string | null;
   endDate: string | null;
   estimatedReach: string | null;
-  sourceType: "manual" | "treg_meta_ads" | "hybrid";
+  sourceType: CampaignSourceType;
+  channel: CampaignChannel;
+  country: string;
+  format: CampaignFormat;
+  theme: CampaignTheme;
+  targetSegment: CampaignTargetSegment;
+  provenance: CampaignProvenance;
+  confidenceScore: number | null;
+  sourceCitations: LibraryCitation[];
   ads: CampaignAdCard[];
   lockedFields: CampaignLockableField[];
   linkedOffers: LinkedOfferBadge[];
@@ -284,6 +372,67 @@ export function sanitizeAdsArray(raw: unknown): CampaignAdCard[] {
     );
     if (safeVideo) card.videoPreviewUrl = safeVideo;
 
+    const safeVideoHd = sanitizeHttpUrl(
+      typeof obj.videoHdUrl === "string" ? obj.videoHdUrl : null
+    );
+    if (safeVideoHd) card.videoHdUrl = safeVideoHd;
+
+    const safeVideoSd = sanitizeHttpUrl(
+      typeof obj.videoSdUrl === "string" ? obj.videoSdUrl : null
+    );
+    if (safeVideoSd) card.videoSdUrl = safeVideoSd;
+
+    const safeVideoUrl = sanitizeHttpUrl(
+      typeof obj.videoUrl === "string" ? obj.videoUrl : null
+    );
+    if (safeVideoUrl) card.videoUrl = safeVideoUrl;
+
+    if (
+      typeof obj.videoHeight === "number" &&
+      Number.isFinite(obj.videoHeight) &&
+      obj.videoHeight > 0
+    ) {
+      card.videoHeight = Math.round(obj.videoHeight);
+    }
+
+    const SAFE_MEDIA_LOCAL_URL_RE = /^\/api\/media\/[A-Za-z0-9_-]+$/;
+    if (Array.isArray(obj.cachedImageAssetIds)) {
+      const ids = obj.cachedImageAssetIds
+        .filter((x): x is string => typeof x === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(x))
+        .slice(0, 8);
+      if (ids.length > 0) card.cachedImageAssetIds = ids;
+    }
+    if (Array.isArray(obj.cachedImageUrls)) {
+      const urls = obj.cachedImageUrls
+        .filter((x): x is string => typeof x === "string" && SAFE_MEDIA_LOCAL_URL_RE.test(x))
+        .slice(0, 8);
+      if (urls.length > 0) card.cachedImageUrls = urls;
+    }
+    if (
+      typeof obj.cachedThumbnailAssetId === "string" &&
+      /^[A-Za-z0-9_-]{1,80}$/.test(obj.cachedThumbnailAssetId)
+    ) {
+      card.cachedThumbnailAssetId = obj.cachedThumbnailAssetId;
+    }
+    if (
+      typeof obj.cachedThumbnailUrl === "string" &&
+      SAFE_MEDIA_LOCAL_URL_RE.test(obj.cachedThumbnailUrl)
+    ) {
+      card.cachedThumbnailUrl = obj.cachedThumbnailUrl;
+    }
+    if (
+      typeof obj.cachedVideoAssetId === "string" &&
+      /^[A-Za-z0-9_-]{1,80}$/.test(obj.cachedVideoAssetId)
+    ) {
+      card.cachedVideoAssetId = obj.cachedVideoAssetId;
+    }
+    if (
+      typeof obj.cachedVideoUrl === "string" &&
+      SAFE_MEDIA_LOCAL_URL_RE.test(obj.cachedVideoUrl)
+    ) {
+      card.cachedVideoUrl = obj.cachedVideoUrl;
+    }
+
     const safeLanding = sanitizeHttpUrl(
       typeof obj.landingUrl === "string" ? obj.landingUrl : null
     );
@@ -346,6 +495,96 @@ async function assertBrandBelongsToProject(
   return rows.length > 0;
 }
 
+function sanitizeSourceCitations(raw: unknown): LibraryCitation[] {
+  if (!Array.isArray(raw)) return [];
+  const out: LibraryCitation[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const label = typeof obj.label === "string" ? obj.label.trim().slice(0, 160) : "";
+    const url = sanitizeHttpUrl(typeof obj.url === "string" ? obj.url : null);
+    if (!label || !url) continue;
+    out.push({
+      label,
+      url,
+      ...(typeof obj.quote === "string" && obj.quote.trim()
+        ? { quote: obj.quote.trim().slice(0, 320) }
+        : {}),
+      ...(typeof obj.capturedAt === "string" && obj.capturedAt.trim()
+        ? { capturedAt: obj.capturedAt.trim().slice(0, 64) }
+        : {}),
+      ...(typeof obj.evidenceRef === "string" && obj.evidenceRef.trim()
+        ? { evidenceRef: obj.evidenceRef.trim().slice(0, 160) }
+        : {}),
+    });
+  }
+  return out;
+}
+
+function shouldAutoCacheMedia(options?: {
+  mediaCache?: MediaCacheDeps;
+  autoCacheMedia?: boolean;
+}): boolean {
+  if (options?.autoCacheMedia === false) return false;
+  if (options?.autoCacheMedia === true || Boolean(options?.mediaCache)) return true;
+  return process.env.VITEST !== "true";
+}
+
+function hydrateAdsWithCachedLookup(
+  ads: CampaignAdCard[],
+  cacheByUrl: Map<string, { id: string; localUrl: string }>
+): CampaignAdCard[] {
+  if (cacheByUrl.size === 0 || ads.length === 0) return ads;
+  return ads.map((ad) => {
+    let changed = false;
+    const next: CampaignAdCard = { ...ad };
+
+    if (Array.isArray(ad.imageUrls) && ad.imageUrls.length > 0 && !ad.cachedImageUrls?.length) {
+      const ids: string[] = [];
+      const urls: string[] = [];
+      for (const imgUrl of ad.imageUrls) {
+        const safe = sanitizeHttpUrl(imgUrl);
+        const hit = safe ? cacheByUrl.get(safe) : undefined;
+        if (hit) {
+          ids.push(hit.id);
+          urls.push(hit.localUrl);
+        }
+      }
+      if (ids.length > 0) {
+        next.cachedImageAssetIds = ids;
+        next.cachedImageUrls = urls;
+        changed = true;
+      }
+    }
+
+    if (ad.videoPreviewUrl && !ad.cachedThumbnailUrl) {
+      const safe = sanitizeHttpUrl(ad.videoPreviewUrl);
+      const hit = safe ? cacheByUrl.get(safe) : undefined;
+      if (hit) {
+        next.cachedThumbnailAssetId = hit.id;
+        next.cachedThumbnailUrl = hit.localUrl;
+        changed = true;
+      }
+    }
+
+    if (!ad.cachedVideoUrl) {
+      const videoCandidates = [ad.videoHdUrl, ad.videoSdUrl, ad.videoUrl];
+      for (const candidate of videoCandidates) {
+        const safe = sanitizeHttpUrl(candidate);
+        const hit = safe ? cacheByUrl.get(safe) : undefined;
+        if (hit) {
+          next.cachedVideoAssetId = hit.id;
+          next.cachedVideoUrl = hit.localUrl;
+          changed = true;
+          break;
+        }
+      }
+    }
+
+    return changed ? next : ad;
+  });
+}
+
 async function hydrateCampaignsWithOffers(
   rows: Array<typeof campaigns.$inferSelect>,
   db: AppDb
@@ -374,34 +613,64 @@ async function hydrateCampaignsWithOffers(
     linksByCampaign.set(row.campaignId, arr);
   }
 
-  return rows.map((row) => ({
-    id: row.id,
-    brandId: row.brandId,
-    name: row.name,
-    status:
-      row.status === "draft" || row.status === "paused" || row.status === "ended"
-        ? row.status
-        : "active",
-    objective: row.objective,
-    targetAudience: row.targetAudience,
-    keyMessage: row.keyMessage,
-    ctaText: row.ctaText,
-    landingUrl: row.landingUrl,
-    startDate: row.startDate,
-    endDate: row.endDate,
-    estimatedReach: row.estimatedReach,
-    sourceType:
-      row.sourceType === "treg_meta_ads" || row.sourceType === "hybrid"
-        ? row.sourceType
-        : "manual",
-    ads: sanitizeAdsArray(safeJsonParse(row.adsJson, [])),
-    lockedFields: sanitizeLockedFields(safeJsonParse(row.lockedFieldsJson, [])),
-    linkedOffers: (linksByCampaign.get(row.id) || []).sort((a, b) =>
-      a.title.localeCompare(b.title)
-    ),
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-  }));
+  const parsedAdsByCampaign = new Map<string, CampaignAdCard[]>();
+  const urlsToLookup: string[] = [];
+  for (const row of rows) {
+    const ads = sanitizeAdsArray(safeJsonParse(row.adsJson, []));
+    parsedAdsByCampaign.set(row.id, ads);
+    for (const ad of ads) {
+      if (ad.imageUrls) urlsToLookup.push(...ad.imageUrls);
+      if (ad.videoPreviewUrl) urlsToLookup.push(ad.videoPreviewUrl);
+      if (ad.videoHdUrl) urlsToLookup.push(ad.videoHdUrl);
+      if (ad.videoSdUrl) urlsToLookup.push(ad.videoSdUrl);
+      if (ad.videoUrl) urlsToLookup.push(ad.videoUrl);
+    }
+  }
+
+  const cachedMediaMap = await lookupCachedMediaByUrls(urlsToLookup, db);
+
+  return rows.map((row) => {
+    const rawAds = parsedAdsByCampaign.get(row.id) || [];
+    const hydratedAds = hydrateAdsWithCachedLookup(rawAds, cachedMediaMap);
+    return {
+      id: row.id,
+      brandId: row.brandId,
+      name: row.name,
+      status:
+        row.status === "draft" || row.status === "paused" || row.status === "ended"
+          ? row.status
+          : "active",
+      objective: row.objective,
+      targetAudience: row.targetAudience,
+      keyMessage: row.keyMessage,
+      ctaText: row.ctaText,
+      landingUrl: row.landingUrl,
+      startDate: row.startDate,
+      endDate: row.endDate,
+      estimatedReach: row.estimatedReach,
+      sourceType: normalizeCampaignSourceType(row.sourceType, "manual"),
+      channel: normalizeCampaignChannel(row.channel, "meta"),
+      country: normalizeCountryCode(row.country, "FR"),
+      format: normalizeCampaignFormat(row.format, "image"),
+      theme: normalizeCampaignTheme(row.theme, "other"),
+      targetSegment: normalizeCampaignTargetSegment(
+        row.targetSegment,
+        "general_brand"
+      ),
+      provenance: normalizeCampaignProvenance(row.provenance, "observed"),
+      confidenceScore: normalizeConfidenceScore(row.confidenceScore),
+      sourceCitations: sanitizeSourceCitations(
+        safeJsonParse(row.sourceCitationsJson, [])
+      ),
+      ads: hydratedAds,
+      lockedFields: sanitizeLockedFields(safeJsonParse(row.lockedFieldsJson, [])),
+      linkedOffers: (linksByCampaign.get(row.id) || []).sort((a, b) =>
+        a.title.localeCompare(b.title)
+      ),
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    };
+  });
 }
 
 async function setCampaignOfferLinks(
@@ -459,16 +728,30 @@ export interface CreateCampaignInput {
   startDate?: string | null;
   endDate?: string | null;
   estimatedReach?: string | null;
-  sourceType?: "manual" | "treg_meta_ads" | "hybrid";
+  sourceType?: CampaignSourceType;
+  channel?: CampaignChannel;
+  country?: string;
+  format?: CampaignFormat;
+  theme?: CampaignTheme;
+  targetSegment?: CampaignTargetSegment;
+  provenance?: CampaignProvenance;
+  confidenceScore?: number | null;
+  sourceCitations?: LibraryCitation[];
   ads?: CampaignAdCard[];
   offerIds?: string[];
+}
+
+export interface CampaignMutationOptions {
+  mediaCache?: MediaCacheDeps;
+  autoCacheMedia?: boolean;
 }
 
 export async function createBrandCampaign(
   projectId: string,
   brandId: string,
   input: CreateCampaignInput,
-  db: AppDb = getDb()
+  db: AppDb = getDb(),
+  options?: CampaignMutationOptions
 ): Promise<CampaignRecord | null> {
   if (!(await assertBrandBelongsToProject(projectId, brandId, db))) {
     return null;
@@ -478,14 +761,57 @@ export async function createBrandCampaign(
     throw new Error("Campaign name is required.");
   }
 
+  const projRows = await db
+    .select({ country: projects.country })
+    .from(projects)
+    .where(eq(projects.id, projectId))
+    .limit(1);
+  const projectCountry = projRows[0]?.country || "FR";
+
   const landingUrl = normalizeOptionalUrl(input.landingUrl);
   const now = new Date().toISOString();
   const id = crypto.randomUUID();
-  const safeAds = sanitizeAdsArray(input.ads || []);
+  const channel = normalizeCampaignChannel(input.channel, "meta");
+  const country = normalizeCountryCode(input.country, projectCountry);
+  let safeAds = sanitizeAdsArray(input.ads || []);
+
+  if (safeAds.length > 0 && shouldAutoCacheMedia(options)) {
+    const cacheResult = await cacheCampaignAdsMedia(
+      { channel, ads: safeAds },
+      { db, ...(options?.mediaCache || {}) }
+    );
+    safeAds = cacheResult.ads;
+  }
+
+  const combinedText = [
+    name,
+    input.objective || "",
+    input.keyMessage || "",
+    input.targetAudience || "",
+    ...safeAds.map((a) => `${a.headline || ""} ${a.body || ""}`),
+  ].join(" ");
+  const format = input.format
+    ? normalizeCampaignFormat(input.format, "image")
+    : inferCampaignFormatFromAds(safeAds, channel);
+  const theme = input.theme
+    ? normalizeCampaignTheme(input.theme, "other")
+    : inferCampaignThemeFromText(combinedText, channel);
+  const targetSegment = input.targetSegment
+    ? normalizeCampaignTargetSegment(input.targetSegment, "general_brand")
+    : inferTargetSegmentFromText(combinedText);
+  const provenance = normalizeCampaignProvenance(input.provenance, "observed");
+  const confidenceScore = normalizeConfidenceScore(input.confidenceScore);
+  const sourceCitations = sanitizeSourceCitations(input.sourceCitations || []);
+  const sourceType = normalizeCampaignSourceType(input.sourceType, "manual");
 
   // Human-created campaigns lock their explicitly provided core fields by default
-  const initialLocked: CampaignLockableField[] =
-    input.sourceType === "treg_meta_ads" ? [] : ["name"];
+  const isAutoImported =
+    sourceType === "treg_meta_ads" ||
+    sourceType === "treg_google_ads" ||
+    sourceType === "treg_tiktok_ads" ||
+    sourceType === "treg_linkedin_ads" ||
+    sourceType === "agent_activation";
+  const initialLocked: CampaignLockableField[] = isAutoImported ? [] : ["name"];
 
   await db.insert(campaigns).values({
     id,
@@ -507,10 +833,15 @@ export async function createBrandCampaign(
     estimatedReach: input.estimatedReach
       ? String(input.estimatedReach).trim().slice(0, 80)
       : null,
-    sourceType:
-      input.sourceType === "treg_meta_ads" || input.sourceType === "hybrid"
-        ? input.sourceType
-        : "manual",
+    sourceType,
+    channel,
+    country,
+    format,
+    theme,
+    targetSegment,
+    provenance,
+    confidenceScore,
+    sourceCitationsJson: JSON.stringify(sourceCitations),
     adsJson: JSON.stringify(safeAds),
     lockedFieldsJson: JSON.stringify(initialLocked),
     createdAt: now,
@@ -541,6 +872,13 @@ export interface UpdateCampaignInput {
   startDate?: string | null;
   endDate?: string | null;
   estimatedReach?: string | null;
+  channel?: CampaignChannel;
+  country?: string;
+  format?: CampaignFormat;
+  theme?: CampaignTheme;
+  targetSegment?: CampaignTargetSegment;
+  confidenceScore?: number | null;
+  sourceCitations?: LibraryCitation[];
   lockedFields?: CampaignLockableField[];
   autoLockEditedFields?: boolean;
   offerIds?: string[];
@@ -621,6 +959,37 @@ export async function updateBrandCampaign(
           ? String(patch.estimatedReach).trim().slice(0, 80)
           : null
         : existing.estimatedReach,
+    channel:
+      patch.channel !== undefined
+        ? normalizeCampaignChannel(patch.channel, normalizeCampaignChannel(existing.channel))
+        : existing.channel,
+    country:
+      patch.country !== undefined
+        ? normalizeCountryCode(patch.country, normalizeCountryCode(existing.country))
+        : existing.country,
+    format:
+      patch.format !== undefined
+        ? normalizeCampaignFormat(patch.format, normalizeCampaignFormat(existing.format))
+        : existing.format,
+    theme:
+      patch.theme !== undefined
+        ? normalizeCampaignTheme(patch.theme, normalizeCampaignTheme(existing.theme))
+        : existing.theme,
+    targetSegment:
+      patch.targetSegment !== undefined
+        ? normalizeCampaignTargetSegment(
+            patch.targetSegment,
+            normalizeCampaignTargetSegment(existing.targetSegment)
+          )
+        : existing.targetSegment,
+    confidenceScore:
+      patch.confidenceScore !== undefined
+        ? normalizeConfidenceScore(patch.confidenceScore)
+        : existing.confidenceScore,
+    sourceCitationsJson:
+      patch.sourceCitations !== undefined
+        ? JSON.stringify(sanitizeSourceCitations(patch.sourceCitations))
+        : existing.sourceCitationsJson,
   };
 
   const existingLocked = sanitizeLockedFields(
@@ -644,6 +1013,11 @@ export async function updateBrandCampaign(
       ["startDate", nextValues.startDate, existing.startDate],
       ["endDate", nextValues.endDate, existing.endDate],
       ["estimatedReach", nextValues.estimatedReach, existing.estimatedReach],
+      ["channel", nextValues.channel, existing.channel],
+      ["country", nextValues.country, existing.country],
+      ["format", nextValues.format, existing.format],
+      ["theme", nextValues.theme, existing.theme],
+      ["targetSegment", nextValues.targetSegment, existing.targetSegment],
     ];
     for (const [key, nextVal, prevVal] of fieldMap) {
       if (patch[key] !== undefined && nextVal !== prevVal) {
@@ -1178,15 +1552,65 @@ function mergeAdCards(
       euTotalReach: nextReach,
       euTargetSummary: ad.euTargetSummary ?? prev.euTargetSummary,
       euDemographics: ad.euDemographics ?? prev.euDemographics,
+      videoHdUrl: ad.videoHdUrl ?? prev.videoHdUrl,
+      videoSdUrl: ad.videoSdUrl ?? prev.videoSdUrl,
+      videoUrl: ad.videoUrl ?? prev.videoUrl,
+      videoHeight: ad.videoHeight ?? prev.videoHeight,
+      cachedImageAssetIds: ad.cachedImageAssetIds ?? prev.cachedImageAssetIds,
+      cachedImageUrls: ad.cachedImageUrls ?? prev.cachedImageUrls,
+      cachedThumbnailAssetId:
+        ad.cachedThumbnailAssetId ?? prev.cachedThumbnailAssetId,
+      cachedThumbnailUrl: ad.cachedThumbnailUrl ?? prev.cachedThumbnailUrl,
+      cachedVideoAssetId: ad.cachedVideoAssetId ?? prev.cachedVideoAssetId,
+      cachedVideoUrl: ad.cachedVideoUrl ?? prev.cachedVideoUrl,
     });
   }
   return [...byKey.values()];
 }
 
+const AUTO_GROUPED_SOURCE_TYPES = new Set<string>([
+  "treg_meta_ads",
+  "treg_google_ads",
+  "treg_tiktok_ads",
+  "treg_linkedin_ads",
+]);
+
 function isPureAutoGroupedRow(row: typeof campaigns.$inferSelect): boolean {
-  if (row.sourceType !== "treg_meta_ads") return false;
+  if (!AUTO_GROUPED_SOURCE_TYPES.has(row.sourceType)) return false;
   const locked = sanitizeLockedFields(safeJsonParse(row.lockedFieldsJson, []));
   return locked.length === 0;
+}
+
+function inferChannelFromObservation(
+  row: { provider: string; endpoint: string },
+  val: Partial<PaidAdsValue>
+): CampaignChannel {
+  if (val.channel) {
+    return normalizeCampaignChannel(val.channel, "meta");
+  }
+  if (row.provider === "treg_google_ads" || row.endpoint.includes("google")) {
+    return "google_youtube";
+  }
+  if (row.provider === "treg_tiktok_ads" || row.endpoint.includes("tiktok")) {
+    return "tiktok";
+  }
+  if (row.provider === "treg_linkedin_ads" || row.endpoint.includes("linkedin")) {
+    return "linkedin";
+  }
+  return "meta";
+}
+
+function sourceTypeForAdChannel(channel: CampaignChannel): CampaignSourceType {
+  switch (channel) {
+    case "google_youtube":
+      return "treg_google_ads";
+    case "tiktok":
+      return "treg_tiktok_ads";
+    case "linkedin":
+      return "treg_linkedin_ads";
+    default:
+      return "treg_meta_ads";
+  }
 }
 
 function countReachEnrichedAds(ads: CampaignAdCard[]): number {
@@ -1268,11 +1692,36 @@ function mergeArchivedEnrichment(
   };
 }
 
+function makeChannelArchiveKey(
+  channel: CampaignChannel,
+  adArchiveId: string
+): string {
+  return `${channel}:${adArchiveId.trim()}`;
+}
+
+function normalizeStoredArchiveEntryKey(rawKey: string): string {
+  const trimmed = rawKey.trim();
+  const sepIdx = trimmed.indexOf(":");
+  if (sepIdx > 0) {
+    const prefix = trimmed.slice(0, sepIdx).toLowerCase();
+    const rest = trimmed.slice(sepIdx + 1).trim();
+    if (
+      rest &&
+      (CAMPAIGN_CHANNELS as readonly string[]).includes(prefix)
+    ) {
+      return `${prefix}:${rest}`;
+    }
+  }
+  // Legacy unprefixed pre-F1A keys belonged exclusively to Meta campaigns
+  return `meta:${trimmed}`;
+}
+
 async function loadAndPersistBrandEnrichmentMap(
   brandId: string,
   brandDomain: string,
   existingRows: Array<typeof campaigns.$inferSelect>,
   rawSampleAds: CampaignAdCard[],
+  snapshotChannel: CampaignChannel,
   now: string,
   db: AppDb
 ): Promise<Map<string, ArchivedAdEnrichment>> {
@@ -1280,6 +1729,7 @@ async function loadAndPersistBrandEnrichmentMap(
   const enrichmentMap = new Map<string, ArchivedAdEnrichment>();
 
   // 1. Load previously archived enriched cards for this brand from collector_cache
+  //    (strictly namespaced by `${channel}:${adArchiveId}`).
   const archiveRows = await db
     .select({ payloadJson: collectorCache.payloadJson })
     .from(collectorCache)
@@ -1291,59 +1741,71 @@ async function loadAndPersistBrandEnrichmentMap(
       {}
     );
     if (stored && typeof stored === "object" && !Array.isArray(stored)) {
-      for (const [adId, entry] of Object.entries(stored)) {
-        if (adId && entry && typeof entry === "object" && hasAnyEnrichmentFields(entry)) {
-          enrichmentMap.set(adId, entry);
+      for (const [rawKey, entry] of Object.entries(stored)) {
+        if (rawKey && entry && typeof entry === "object" && hasAnyEnrichmentFields(entry)) {
+          const namespacedKey = normalizeStoredArchiveEntryKey(rawKey);
+          enrichmentMap.set(
+            namespacedKey,
+            mergeArchivedEnrichment(enrichmentMap.get(namespacedKey), entry)
+          );
         }
       }
     }
   }
 
-  // 2. Pull any free EU DSA ad-detail cache rows for current sample ads
-  const sampleAdIds = [
-    ...new Set(
-      rawSampleAds
-        .map((a) => a.adArchiveId?.trim())
-        .filter((id): id is string => Boolean(id))
-    ),
-  ];
-  if (sampleAdIds.length > 0) {
-    const keyToAdId = new Map<string, string>();
-    for (const id of sampleAdIds) {
-      keyToAdId.set(makeFreeEuDsaCacheKey(id), id);
-    }
-    const detailRows = await db
-      .select({
-        cacheKey: collectorCache.cacheKey,
-        payloadJson: collectorCache.payloadJson,
-      })
-      .from(collectorCache)
-      .where(inArray(collectorCache.cacheKey, [...keyToAdId.keys()]));
-    for (const row of detailRows) {
-      const adId = keyToAdId.get(row.cacheKey);
-      if (!adId) continue;
-      const parsed = safeJsonParse<ArchivedAdEnrichment | null>(
-        row.payloadJson,
-        null
-      );
-      if (parsed && typeof parsed === "object" && hasAnyEnrichmentFields(parsed)) {
-        enrichmentMap.set(
-          adId,
-          mergeArchivedEnrichment(enrichmentMap.get(adId), parsed)
+  // 2. Pull free Meta EU DSA ad-detail cache rows ONLY when grouping Meta campaigns
+  //    so non-Meta channels sharing a raw adArchiveId are never contaminated with Meta reach.
+  if (snapshotChannel === "meta") {
+    const sampleAdIds = [
+      ...new Set(
+        rawSampleAds
+          .map((a) => a.adArchiveId?.trim())
+          .filter((id): id is string => Boolean(id))
+      ),
+    ];
+    if (sampleAdIds.length > 0) {
+      const keyToNamespacedId = new Map<string, string>();
+      for (const id of sampleAdIds) {
+        keyToNamespacedId.set(
+          makeFreeEuDsaCacheKey(id),
+          makeChannelArchiveKey("meta", id)
         );
+      }
+      const detailRows = await db
+        .select({
+          cacheKey: collectorCache.cacheKey,
+          payloadJson: collectorCache.payloadJson,
+        })
+        .from(collectorCache)
+        .where(inArray(collectorCache.cacheKey, [...keyToNamespacedId.keys()]));
+      for (const row of detailRows) {
+        const namespacedId = keyToNamespacedId.get(row.cacheKey);
+        if (!namespacedId) continue;
+        const parsed = safeJsonParse<ArchivedAdEnrichment | null>(
+          row.payloadJson,
+          null
+        );
+        if (parsed && typeof parsed === "object" && hasAnyEnrichmentFields(parsed)) {
+          enrichmentMap.set(
+            namespacedId,
+            mergeArchivedEnrichment(enrichmentMap.get(namespacedId), parsed)
+          );
+        }
       }
     }
   }
 
-  // 3. Snapshot enriched cards from all existing campaign rows for this brand
+  // 3. Snapshot enriched cards from all existing campaign rows, namespaced by each row's channel
   for (const row of existingRows) {
+    const rowChannel = normalizeCampaignChannel(row.channel, "meta");
     const rowAds = sanitizeAdsArray(safeJsonParse(row.adsJson, []));
     for (const ad of rowAds) {
       const adId = ad.adArchiveId?.trim();
       if (!adId || !hasAnyEnrichmentFields(ad)) continue;
+      const namespacedKey = makeChannelArchiveKey(rowChannel, adId);
       enrichmentMap.set(
-        adId,
-        mergeArchivedEnrichment(enrichmentMap.get(adId), {
+        namespacedKey,
+        mergeArchivedEnrichment(enrichmentMap.get(namespacedKey), {
           euTotalReach: ad.euTotalReach,
           euTargetSummary: ad.euTargetSummary,
           euDemographics: ad.euDemographics,
@@ -1359,8 +1821,8 @@ async function loadAndPersistBrandEnrichmentMap(
   // 4. Persist updated archive back to collector_cache so clearing adTopicFilter later rehydrates fully
   if (enrichmentMap.size > 0) {
     const serialized: Record<string, ArchivedAdEnrichment> = {};
-    for (const [adId, entry] of enrichmentMap.entries()) {
-      serialized[adId] = entry;
+    for (const [key, entry] of enrichmentMap.entries()) {
+      serialized[key] = entry;
     }
     await db
       .insert(collectorCache)
@@ -1388,13 +1850,14 @@ async function loadAndPersistBrandEnrichmentMap(
 
 function rehydrateAdsWithEnrichment(
   ads: CampaignAdCard[],
-  enrichmentMap: Map<string, ArchivedAdEnrichment>
+  enrichmentMap: Map<string, ArchivedAdEnrichment>,
+  channel: CampaignChannel
 ): CampaignAdCard[] {
   if (enrichmentMap.size === 0) return ads;
   return ads.map((ad) => {
     const adId = ad.adArchiveId?.trim();
     if (!adId) return ad;
-    const saved = enrichmentMap.get(adId);
+    const saved = enrichmentMap.get(makeChannelArchiveKey(channel, adId));
     if (!saved) return ad;
     const nextReach =
       ad.euTotalReach !== undefined && ad.euTotalReach !== null
@@ -1532,7 +1995,8 @@ function mergeDuplicateRowsIntoSurvivor(
 export async function groupImportedAdsIntoCampaigns(
   projectId: string,
   brandId: string,
-  db: AppDb = getDb()
+  db: AppDb = getDb(),
+  options?: CampaignMutationOptions & { channel?: CampaignChannel }
 ): Promise<GroupAdsResult | null> {
   const brandRows = await db
     .select({
@@ -1547,6 +2011,13 @@ export async function groupImportedAdsIntoCampaigns(
     return null;
   }
 
+  const projRows = await db
+    .select({ country: projects.country })
+    .from(projects)
+    .where(eq(projects.id, projectId))
+    .limit(1);
+  const projectCountry = normalizeCountryCode(projRows[0]?.country, "FR");
+
   const brandOverrides = safeJsonParse<BrandOverrides>(
     brandRows[0].overridesJson,
     {}
@@ -1557,12 +2028,42 @@ export async function groupImportedAdsIntoCampaigns(
   const now = new Date().toISOString();
   let mergedDuplicatesCount = 0;
 
-  // Step 1: Collapse pre-existing duplicate PURE auto-grouped folders sharing the same normalized name.
-  // Never mutates or converts manual, hybrid, or human-locked folders.
-  const initialRows = await db
+  const adObsRows = await db
     .select()
-    .from(campaigns)
-    .where(eq(campaigns.brandId, brandId));
+    .from(observations)
+    .where(
+      and(
+        eq(observations.brandId, brandId),
+        eq(observations.capability, "paid_ads"),
+        eq(observations.status, "ok")
+      )
+    )
+    .orderBy(desc(observations.fetchedAt))
+    .limit(20);
+
+  let latestSnapshot: PaidAdsValue | null = null;
+  let snapshotChannel: CampaignChannel = options?.channel || "meta";
+  for (const row of adObsRows) {
+    const val = safeJsonParse<Partial<PaidAdsValue>>(row.typedValueJson, {});
+    if (val.mode !== "advertiser_snapshot") continue;
+    const obsChannel = inferChannelFromObservation(row, val);
+    if (options?.channel && obsChannel !== options.channel) continue;
+    latestSnapshot = val as PaidAdsValue;
+    snapshotChannel = obsChannel;
+    break;
+  }
+
+  // Step 1: Collapse pre-existing duplicate PURE auto-grouped folders scoped strictly
+  // to the selected `snapshotChannel` so grouping one provider never deletes another's campaigns.
+  // Never mutates or converts manual, hybrid, or human-locked folders.
+  const initialRows = (
+    await db
+      .select()
+      .from(campaigns)
+      .where(eq(campaigns.brandId, brandId))
+  ).filter(
+    (row) => normalizeCampaignChannel(row.channel, "meta") === snapshotChannel
+  );
 
   if (initialRows.length > 1) {
     const offerLinkRows = await db
@@ -1584,7 +2085,8 @@ export async function groupImportedAdsIntoCampaigns(
 
     const byNormName = new Map<string, Array<typeof campaigns.$inferSelect>>();
     for (const row of initialRows) {
-      const key = normalizeBucketTitleKey(row.name);
+      const rowChannel = normalizeCampaignChannel(row.channel, "meta");
+      const key = `${rowChannel}:${normalizeBucketTitleKey(row.name)}`;
       const list = byNormName.get(key) || [];
       list.push(row);
       byNormName.set(key, list);
@@ -1617,27 +2119,11 @@ export async function groupImportedAdsIntoCampaigns(
     }
   }
 
-  const adObsRows = await db
-    .select()
-    .from(observations)
-    .where(
-      and(
-        eq(observations.brandId, brandId),
-        eq(observations.capability, "paid_ads"),
-        eq(observations.status, "ok")
-      )
-    )
-    .orderBy(desc(observations.fetchedAt))
-    .limit(10);
-
-  let latestSnapshot: PaidAdsValue | null = null;
-  for (const row of adObsRows) {
-    const val = safeJsonParse<Partial<PaidAdsValue>>(row.typedValueJson, {});
-    if (val.mode === "advertiser_snapshot") {
-      latestSnapshot = val as PaidAdsValue;
-      break;
-    }
-  }
+  const snapshotCountry = normalizeCountryCode(
+    latestSnapshot?.country,
+    projectCountry
+  );
+  const snapshotSourceType = sourceTypeForAdChannel(snapshotChannel);
 
   const rawSampleAds = sanitizeAdsArray(latestSnapshot?.sampleAds || []);
   if (rawSampleAds.length === 0) {
@@ -1653,8 +2139,9 @@ export async function groupImportedAdsIntoCampaigns(
     };
   }
 
-  // Snapshot all enriched ad cards by adArchiveId BEFORE any topic filtering/pruning
-  // so clearing adTopicFilter later (or partitioning legacy buckets) always rehydrates enrichment.
+  // Snapshot all enriched ad cards by (channel, adArchiveId) BEFORE any topic filtering/pruning
+  // so clearing adTopicFilter later (or partitioning legacy buckets) always rehydrates enrichment
+  // without leaking enrichment across channels.
   const rowsBeforeFilter = await db
     .select()
     .from(campaigns)
@@ -1664,12 +2151,14 @@ export async function groupImportedAdsIntoCampaigns(
     brandRows[0].domain,
     rowsBeforeFilter,
     rawSampleAds,
+    snapshotChannel,
     now,
     db
   );
   const rehydratedSampleAds = rehydrateAdsWithEnrichment(
     rawSampleAds,
-    enrichmentMap
+    enrichmentMap,
+    snapshotChannel
   );
 
   const { matched: filteredAds, filteredOutCount } = filterAdsByTopicFilter(
@@ -1677,25 +2166,29 @@ export async function groupImportedAdsIntoCampaigns(
     topicFilter
   );
 
-  // Pass 1: If a brand topic filter is active, hide newly excluded ads from pure auto-grouped folders.
+  // Pass 1: If a brand topic filter is active, hide newly excluded ads from pure auto-grouped folders
+  // STRICTLY within `snapshotChannel` so grouping one channel never deletes or empties another channel's campaigns.
   // Protect manual, hybrid, human-locked, offer-linked, AND enriched rows from destructive deletion,
   // and keep unlocked aggregate estimatedReach consistent with visible enriched cards.
   if (filterIsActive) {
+    const channelRowsBeforeFilter = rowsBeforeFilter.filter(
+      (row) => normalizeCampaignChannel(row.channel, "meta") === snapshotChannel
+    );
     const preFilterLinkRows =
-      rowsBeforeFilter.length > 0
+      channelRowsBeforeFilter.length > 0
         ? await db
             .select({ campaignId: offerCampaigns.campaignId })
             .from(offerCampaigns)
             .where(
               inArray(
                 offerCampaigns.campaignId,
-                rowsBeforeFilter.map((r) => r.id)
+                channelRowsBeforeFilter.map((r) => r.id)
               )
             )
         : [];
     const linkedIds = new Set(preFilterLinkRows.map((l) => l.campaignId));
 
-    for (const row of rowsBeforeFilter) {
+    for (const row of channelRowsBeforeFilter) {
       if (!isPureAutoGroupedRow(row)) continue;
       const rowAds = sanitizeAdsArray(safeJsonParse(row.adsJson, []));
       if (rowAds.length === 0) continue;
@@ -1720,10 +2213,12 @@ export async function groupImportedAdsIntoCampaigns(
   }
 
   const drafts = clusterAdsIntoCampaignDrafts(filteredAds);
-  const existingRows = await db
-    .select()
-    .from(campaigns)
-    .where(eq(campaigns.brandId, brandId));
+  const existingRows = (
+    await db.select().from(campaigns).where(eq(campaigns.brandId, brandId))
+  ).filter(
+    (row) =>
+      normalizeCampaignChannel(row.channel, "meta") === snapshotChannel
+  );
 
   // Track ownership of each adArchiveId across drafts so legacy multi-theme folders partition cleanly
   const adIdToDraftNormName = new Map<string, string>();
@@ -1869,9 +2364,18 @@ export async function groupImportedAdsIntoCampaigns(
 
       const rehydratedDraftAds = rehydrateAdsWithEnrichment(
         draft.ads,
-        enrichmentMap
+        enrichmentMap,
+        snapshotChannel
       );
-      const mergedAds = mergeAdCards(existingAds, rehydratedDraftAds);
+      let finalMergedAds = mergeAdCards(existingAds, rehydratedDraftAds);
+      if (finalMergedAds.length > 0 && shouldAutoCacheMedia(options)) {
+        const cacheResult = await cacheCampaignAdsMedia(
+          { channel: snapshotChannel, ads: finalMergedAds },
+          { db, ...(options?.mediaCache || {}) }
+        );
+        finalMergedAds = cacheResult.ads;
+      }
+      const mergedAds = finalMergedAds;
 
       const nextName =
         locked.has("name") || match.sourceType === "manual"
@@ -1974,11 +2478,26 @@ export async function groupImportedAdsIntoCampaigns(
       updatedCount++;
     } else {
       const id = crypto.randomUUID();
-      const rehydratedDraftAds = rehydrateAdsWithEnrichment(
+      let rehydratedDraftAds = rehydrateAdsWithEnrichment(
         draft.ads,
-        enrichmentMap
+        enrichmentMap,
+        snapshotChannel
       );
+      if (rehydratedDraftAds.length > 0 && shouldAutoCacheMedia(options)) {
+        const cacheResult = await cacheCampaignAdsMedia(
+          { channel: snapshotChannel, ads: rehydratedDraftAds },
+          { db, ...(options?.mediaCache || {}) }
+        );
+        rehydratedDraftAds = cacheResult.ads;
+      }
       const computedReach = computeAggregateEstimatedReach(rehydratedDraftAds);
+      const combinedText = [
+        draft.name,
+        draft.objective,
+        draft.keyMessage,
+        draft.targetAudience,
+        ...rehydratedDraftAds.map((a) => `${a.headline || ""} ${a.body || ""}`),
+      ].join(" ");
       const insertedRow: typeof campaigns.$inferSelect = {
         id,
         brandId,
@@ -1992,7 +2511,15 @@ export async function groupImportedAdsIntoCampaigns(
         startDate: draft.startDate,
         endDate: null,
         estimatedReach: computedReach,
-        sourceType: "treg_meta_ads",
+        sourceType: snapshotSourceType,
+        channel: snapshotChannel,
+        country: snapshotCountry,
+        format: inferCampaignFormatFromAds(rehydratedDraftAds, snapshotChannel),
+        theme: inferCampaignThemeFromText(combinedText, snapshotChannel),
+        targetSegment: inferTargetSegmentFromText(combinedText),
+        provenance: "observed",
+        confidenceScore: null,
+        sourceCitationsJson: "[]",
         adsJson: JSON.stringify(rehydratedDraftAds),
         lockedFieldsJson: "[]",
         createdAt: now,
@@ -2017,5 +2544,680 @@ export async function groupImportedAdsIntoCampaigns(
     mergedDuplicatesCount,
     hadImportedAds: true,
     campaigns: finalCampaigns,
+  };
+}
+
+/* =========================================================================
+ * F1A Cross-Bank Campaigns Query (GET /api/projects/[id]/campaigns)
+ * ========================================================================= */
+
+export interface CrossBankCampaignFilters {
+  brandId?: string | string[] | null;
+  channel?: string | string[] | null;
+  theme?: string | string[] | null;
+  targetSegment?: string | string[] | null;
+  format?: string | string[] | null;
+  country?: string | null;
+  status?: string | null;
+  minDaysLive?: number | null;
+  sortBy?: CampaignSortKey | null;
+}
+
+export interface CrossBankCampaignMediaRef {
+  assetId: string;
+  localUrl: string;
+  sourceUrl: string;
+  mediaKind: "image" | "thumbnail" | "video";
+}
+
+export interface CrossBankCampaignItem extends AnalyzedCampaign {
+  brandId: string;
+  brandName: string;
+  brandDomain: string;
+  cachedMedia: CrossBankCampaignMediaRef[];
+}
+
+export interface CrossBankCampaignsResult {
+  projectId: string;
+  totalCount: number;
+  filters: {
+    brandIds: string[];
+    channels: CampaignChannel[];
+    themes: CampaignTheme[];
+    targetSegments: CampaignTargetSegment[];
+    formats: CampaignFormat[];
+    country: string | null;
+    status: string | null;
+    minDaysLive: number | null;
+    sortBy: CampaignSortKey;
+  };
+  portfolioSummary: CampaignPortfolioSummary;
+  campaigns: CrossBankCampaignItem[];
+}
+
+function parseListFilter(raw: string | string[] | null | undefined): string[] {
+  if (!raw) return [];
+  const arr = Array.isArray(raw) ? raw : String(raw).split(",");
+  return [
+    ...new Set(
+      arr
+        .map((v) => String(v || "").trim())
+        .filter(Boolean)
+    ),
+  ];
+}
+
+export async function queryProjectCampaigns(
+  projectId: string,
+  filters: CrossBankCampaignFilters = {},
+  options: { db?: AppDb; now?: Date } = {}
+): Promise<CrossBankCampaignsResult | null> {
+  const db = options.db || getDb();
+  const projRows = await db
+    .select({ id: projects.id })
+    .from(projects)
+    .where(eq(projects.id, projectId))
+    .limit(1);
+  if (projRows.length === 0) return null;
+
+  const brandRows = await db
+    .select()
+    .from(projectBrands)
+    .where(eq(projectBrands.projectId, projectId))
+    .orderBy(asc(projectBrands.position), asc(projectBrands.name));
+
+  const brandById = new Map(brandRows.map((b) => [b.id, b]));
+  const requestedBrandIds = parseListFilter(filters.brandId);
+  const effectiveBrands =
+    requestedBrandIds.length > 0
+      ? brandRows.filter((b) => requestedBrandIds.includes(b.id))
+      : brandRows;
+  const effectiveBrandIds = effectiveBrands.map((b) => b.id);
+
+  const requestedChannels = parseListFilter(filters.channel).filter((c) =>
+    (CAMPAIGN_CHANNELS as readonly string[]).includes(c.toLowerCase())
+  ) as CampaignChannel[];
+  const requestedThemes = parseListFilter(filters.theme).filter((t) =>
+    (CAMPAIGN_THEMES as readonly string[]).includes(t.toLowerCase())
+  ) as CampaignTheme[];
+  const requestedSegments = parseListFilter(filters.targetSegment).filter((s) =>
+    (CAMPAIGN_TARGET_SEGMENTS as readonly string[]).includes(s.toLowerCase())
+  ) as CampaignTargetSegment[];
+  const requestedFormats = parseListFilter(filters.format).filter((f) =>
+    (CAMPAIGN_FORMATS as readonly string[]).includes(f.toLowerCase())
+  ) as CampaignFormat[];
+  const requestedCountry = filters.country
+    ? normalizeCountryCode(filters.country, "")
+    : null;
+  const requestedStatus =
+    filters.status &&
+    ["active", "draft", "paused", "ended"].includes(filters.status.toLowerCase())
+      ? filters.status.toLowerCase()
+      : null;
+  const minDaysLive =
+    typeof filters.minDaysLive === "number" &&
+    Number.isFinite(filters.minDaysLive) &&
+    filters.minDaysLive >= 0
+      ? Math.floor(filters.minDaysLive)
+      : null;
+  const sortBy: CampaignSortKey =
+    filters.sortBy === "variants" ||
+    filters.sortBy === "longevity" ||
+    filters.sortBy === "eu_reach" ||
+    filters.sortBy === "recent"
+      ? filters.sortBy
+      : "recent";
+
+  const rawRows =
+    effectiveBrandIds.length > 0
+      ? await db
+          .select()
+          .from(campaigns)
+          .where(inArray(campaigns.brandId, effectiveBrandIds))
+          .orderBy(desc(campaigns.updatedAt))
+      : [];
+
+  const hydrated = await hydrateCampaignsWithOffers(rawRows, db);
+
+  const filteredRecords = hydrated.filter((c) => {
+    if (requestedChannels.length > 0 && !requestedChannels.includes(c.channel)) {
+      return false;
+    }
+    if (requestedThemes.length > 0 && !requestedThemes.includes(c.theme)) {
+      return false;
+    }
+    if (
+      requestedSegments.length > 0 &&
+      !requestedSegments.includes(c.targetSegment)
+    ) {
+      return false;
+    }
+    if (requestedFormats.length > 0 && !requestedFormats.includes(c.format)) {
+      return false;
+    }
+    if (requestedCountry && c.country.toUpperCase() !== requestedCountry) {
+      return false;
+    }
+    if (requestedStatus && c.status !== requestedStatus) {
+      return false;
+    }
+    return true;
+  });
+
+  const now = options.now ?? new Date();
+  let analyzed = filteredRecords.map((c) => analyzeCampaign(c, { now }));
+
+  if (minDaysLive !== null) {
+    analyzed = analyzed.filter(
+      (a) => a.longevity.daysLive !== null && a.longevity.daysLive >= minDaysLive
+    );
+  }
+
+  const sorted = sortAnalyzedCampaigns(analyzed, sortBy);
+  const portfolioSummary = summarizeCampaignPortfolio(sorted);
+
+  const items: CrossBankCampaignItem[] = sorted.map((item) => {
+    const brand = brandById.get(item.campaign.brandId);
+    const cachedMedia: CrossBankCampaignMediaRef[] = [];
+    const seenAssets = new Set<string>();
+
+    for (const ad of item.campaign.ads) {
+      if (ad.cachedImageAssetIds && ad.cachedImageUrls) {
+        for (let i = 0; i < ad.cachedImageAssetIds.length; i++) {
+          const assetId = ad.cachedImageAssetIds[i];
+          const localUrl = ad.cachedImageUrls[i];
+          const sourceUrl = ad.imageUrls?.[i] || "";
+          if (assetId && localUrl && !seenAssets.has(assetId)) {
+            seenAssets.add(assetId);
+            cachedMedia.push({
+              assetId,
+              localUrl,
+              sourceUrl,
+              mediaKind: "image",
+            });
+          }
+        }
+      }
+      if (
+        ad.cachedThumbnailAssetId &&
+        ad.cachedThumbnailUrl &&
+        !seenAssets.has(ad.cachedThumbnailAssetId)
+      ) {
+        seenAssets.add(ad.cachedThumbnailAssetId);
+        cachedMedia.push({
+          assetId: ad.cachedThumbnailAssetId,
+          localUrl: ad.cachedThumbnailUrl,
+          sourceUrl: ad.videoPreviewUrl || "",
+          mediaKind: "thumbnail",
+        });
+      }
+      if (
+        ad.cachedVideoAssetId &&
+        ad.cachedVideoUrl &&
+        !seenAssets.has(ad.cachedVideoAssetId)
+      ) {
+        seenAssets.add(ad.cachedVideoAssetId);
+        cachedMedia.push({
+          assetId: ad.cachedVideoAssetId,
+          localUrl: ad.cachedVideoUrl,
+          sourceUrl: ad.videoHdUrl || ad.videoSdUrl || ad.videoUrl || "",
+          mediaKind: "video",
+        });
+      }
+    }
+
+    return {
+      ...item,
+      brandId: item.campaign.brandId,
+      brandName: brand?.name || "",
+      brandDomain: brand?.domain || "",
+      cachedMedia,
+    };
+  });
+
+  return {
+    projectId,
+    totalCount: items.length,
+    filters: {
+      brandIds: requestedBrandIds,
+      channels: requestedChannels,
+      themes: requestedThemes,
+      targetSegments: requestedSegments,
+      formats: requestedFormats,
+      country: requestedCountry || null,
+      status: requestedStatus,
+      minDaysLive,
+      sortBy,
+    },
+    portfolioSummary,
+    campaigns: items,
+  };
+}
+
+/* =========================================================================
+ * F1A Off-Platform Brand Activations Discovery Ingestion
+ * (POST /api/projects/[id]/brands/[brandId]/campaigns/discover-activations)
+ * ========================================================================= */
+
+export class CampaignActivationError extends Error {
+  public readonly code:
+    | "INVALID_CHANNEL"
+    | "INVALID_CONFIDENCE"
+    | "MISSING_CITATION"
+    | "INVALID_URL"
+    | "INVALID_INPUT"
+    | "HUMAN_LOCKED"
+    | "NOT_FOUND";
+  public readonly httpStatus: number;
+  public readonly details?: Record<string, unknown>;
+
+  constructor(
+    code: CampaignActivationError["code"],
+    message: string,
+    httpStatus = 400,
+    details?: Record<string, unknown>
+  ) {
+    super(message);
+    this.name = "CampaignActivationError";
+    this.code = code;
+    this.httpStatus = httpStatus;
+    this.details = details;
+  }
+}
+
+export interface BrandActivationDraftInput {
+  campaignId?: string;
+  name: string;
+  channel: ActivationChannel | string;
+  country?: string;
+  format?: CampaignFormat;
+  theme?: CampaignTheme;
+  targetSegment?: CampaignTargetSegment;
+  objective?: string;
+  targetAudience?: string;
+  keyMessage?: string;
+  ctaText?: string;
+  landingUrl?: string | null;
+  startDate?: string | null;
+  endDate?: string | null;
+  estimatedReach?: string | null;
+  confidenceScore: number;
+  sourceCitations: LibraryCitation[];
+  imageUrls?: string[];
+  videoPreviewUrl?: string | null;
+  videoUrl?: string | null;
+  ads?: CampaignAdCard[];
+}
+
+export interface BrandActivationIngestResult {
+  created: CampaignRecord[];
+  updated: CampaignRecord[];
+  skippedLocked: Array<{
+    name: string;
+    existingCampaignId: string;
+    code: "HUMAN_LOCKED";
+    reason: string;
+  }>;
+}
+
+function isCampaignHumanProtected(row: typeof campaigns.$inferSelect): {
+  protected: boolean;
+  reason: string;
+} {
+  if (row.status !== "draft") {
+    return {
+      protected: true,
+      reason: `Campaign "${row.name}" has status "${row.status}" (only unlocked draft campaigns can be updated by activation discovery).`,
+    };
+  }
+  if (row.sourceType === "manual") {
+    return {
+      protected: true,
+      reason: `Campaign "${row.name}" is human-created (manual) and cannot be overwritten by inferred brand activation drafts.`,
+    };
+  }
+  const locked = sanitizeLockedFields(safeJsonParse(row.lockedFieldsJson, []));
+  if (locked.length > 0) {
+    return {
+      protected: true,
+      reason: `Campaign "${row.name}" has human-locked field(s): ${locked.join(", ")}.`,
+    };
+  }
+  return { protected: false, reason: "" };
+}
+
+export async function ingestBrandActivations(
+  projectId: string,
+  brandId: string,
+  activations: BrandActivationDraftInput[],
+  options: CampaignMutationOptions & { db?: AppDb } = {}
+): Promise<BrandActivationIngestResult | null> {
+  const db = options.db || getDb();
+  if (!(await assertBrandBelongsToProject(projectId, brandId, db))) {
+    return null;
+  }
+
+  if (!Array.isArray(activations) || activations.length === 0) {
+    throw new CampaignActivationError(
+      "INVALID_INPUT",
+      "At least one brand activation draft is required.",
+      400
+    );
+  }
+
+  const projRows = await db
+    .select({ country: projects.country })
+    .from(projects)
+    .where(eq(projects.id, projectId))
+    .limit(1);
+  const projectCountry = normalizeCountryCode(projRows[0]?.country, "FR");
+
+  // Validate EVERY item upfront before mutating DB
+  const validatedItems = activations.map((item, idx) => {
+    const name = String(item.name || "").trim().slice(0, 160);
+    if (!name) {
+      throw new CampaignActivationError(
+        "INVALID_INPUT",
+        `Activation #${idx + 1} is missing a campaign name.`,
+        400
+      );
+    }
+
+    const channelRaw = String(item.channel || "").trim().toLowerCase();
+    if (!isActivationChannel(channelRaw)) {
+      throw new CampaignActivationError(
+        "INVALID_CHANNEL",
+        `Activation #${idx + 1} ("${name}") has invalid channel "${item.channel}". Allowed off-platform activation channels: ${ACTIVATION_CHANNELS.join(", ")}.`,
+        400
+      );
+    }
+    const channel: ActivationChannel = channelRaw;
+
+    if (
+      typeof item.confidenceScore !== "number" ||
+      !Number.isFinite(item.confidenceScore) ||
+      !Number.isInteger(item.confidenceScore) ||
+      item.confidenceScore < 0 ||
+      item.confidenceScore > 100
+    ) {
+      throw new CampaignActivationError(
+        "INVALID_CONFIDENCE",
+        `Activation #${idx + 1} ("${name}") must include an integer confidenceScore between 0 and 100.`,
+        400
+      );
+    }
+
+    let citations: LibraryCitation[];
+    try {
+      citations = validateLibraryCitations(item.sourceCitations, {
+        required: true,
+      });
+    } catch (err) {
+      throw new CampaignActivationError(
+        "MISSING_CITATION",
+        err instanceof Error
+          ? err.message
+          : `Activation #${idx + 1} ("${name}") must include at least one valid citation.`,
+        400
+      );
+    }
+
+    let landingUrl: string | null = null;
+    if (item.landingUrl !== undefined && item.landingUrl !== null && String(item.landingUrl).trim() !== "") {
+      const safe = sanitizeHttpUrl(item.landingUrl);
+      if (!safe) {
+        throw new CampaignActivationError(
+          "INVALID_URL",
+          `Activation #${idx + 1} ("${name}") has an invalid landingUrl.`,
+          400
+        );
+      }
+      landingUrl = safe;
+    } else if (citations[0]?.url) {
+      landingUrl = citations[0].url;
+    }
+
+    let ads = sanitizeAdsArray(item.ads || []);
+    if (
+      ads.length === 0 &&
+      ((Array.isArray(item.imageUrls) && item.imageUrls.length > 0) ||
+        item.videoPreviewUrl ||
+        item.videoUrl)
+    ) {
+      const safeImages = (item.imageUrls || [])
+        .map((u) => sanitizeHttpUrl(u))
+        .filter((u): u is string => Boolean(u));
+      const safeThumb = sanitizeHttpUrl(item.videoPreviewUrl);
+      const safeVideo = sanitizeHttpUrl(item.videoUrl);
+      ads = [
+        {
+          adArchiveId: null,
+          headline: name,
+          body: String(item.keyMessage || "").trim().slice(0, 320) || null,
+          ctaText: String(item.ctaText || "").trim().slice(0, 80) || null,
+          platforms: [channel],
+          startDate: item.startDate ? String(item.startDate).trim().slice(0, 40) : null,
+          snapshotUrl: citations[0]?.url || null,
+          displayFormat: defaultFormatForActivationChannel(channel).toUpperCase(),
+          ...(safeImages.length > 0 ? { imageUrls: safeImages } : {}),
+          ...(safeThumb ? { videoPreviewUrl: safeThumb } : {}),
+          ...(safeVideo ? { videoUrl: safeVideo } : {}),
+          ...(landingUrl ? { landingUrl } : {}),
+        },
+      ];
+    }
+
+    const combinedText = [
+      name,
+      item.objective || "",
+      item.keyMessage || "",
+      item.targetAudience || "",
+    ].join(" ");
+
+    return {
+      campaignId: item.campaignId ? String(item.campaignId).trim() : undefined,
+      name,
+      channel,
+      country: normalizeCountryCode(item.country, projectCountry),
+      format: item.format
+        ? normalizeCampaignFormat(
+            item.format,
+            defaultFormatForActivationChannel(channel)
+          )
+        : defaultFormatForActivationChannel(channel),
+      theme: item.theme
+        ? normalizeCampaignTheme(item.theme, "brand_sponsoring")
+        : inferCampaignThemeFromText(combinedText, channel),
+      targetSegment: item.targetSegment
+        ? normalizeCampaignTargetSegment(item.targetSegment, "general_brand")
+        : inferTargetSegmentFromText(combinedText),
+      objective: String(item.objective || "").trim().slice(0, 160),
+      targetAudience: String(item.targetAudience || "").trim().slice(0, 400),
+      keyMessage: String(item.keyMessage || "").trim().slice(0, 600),
+      ctaText: String(item.ctaText || "").trim().slice(0, 80),
+      landingUrl,
+      startDate: item.startDate ? String(item.startDate).trim().slice(0, 40) : null,
+      endDate: item.endDate ? String(item.endDate).trim().slice(0, 40) : null,
+      estimatedReach: item.estimatedReach
+        ? String(item.estimatedReach).trim().slice(0, 80)
+        : null,
+      confidenceScore: item.confidenceScore,
+      sourceCitations: citations,
+      ads,
+    };
+  });
+
+  const existingRows = await db
+    .select()
+    .from(campaigns)
+    .where(eq(campaigns.brandId, brandId));
+
+  const createdIds: string[] = [];
+  const updatedIds: string[] = [];
+  const skippedLocked: BrandActivationIngestResult["skippedLocked"] = [];
+  const now = new Date().toISOString();
+
+  for (const item of validatedItems) {
+    let targetRow: typeof campaigns.$inferSelect | undefined;
+    if (item.campaignId) {
+      targetRow = existingRows.find((r) => r.id === item.campaignId);
+      if (!targetRow) {
+        throw new CampaignActivationError(
+          "NOT_FOUND",
+          `Target campaign "${item.campaignId}" not found for this brand.`,
+          404
+        );
+      }
+    } else {
+      const normName = normalizeBucketTitleKey(item.name);
+      targetRow = existingRows.find(
+        (r) => normalizeBucketTitleKey(r.name) === normName
+      );
+    }
+
+    if (targetRow) {
+      const protection = isCampaignHumanProtected(targetRow);
+      if (protection.protected) {
+        skippedLocked.push({
+          name: item.name,
+          existingCampaignId: targetRow.id,
+          code: "HUMAN_LOCKED",
+          reason: protection.reason,
+        });
+        continue;
+      }
+
+      let nextAds = item.ads;
+      if (nextAds.length > 0 && shouldAutoCacheMedia(options)) {
+        const cacheRes = await cacheCampaignAdsMedia(
+          { channel: item.channel, ads: nextAds },
+          { db, ...(options.mediaCache || {}) }
+        );
+        nextAds = cacheRes.ads;
+      }
+
+      // Atomic SQLite guard: require status='draft' AND locked_fields_json='[]'
+      const updatedRes = await db
+        .update(campaigns)
+        .set({
+          name: item.name,
+          channel: item.channel,
+          country: item.country,
+          format: item.format,
+          theme: item.theme,
+          targetSegment: item.targetSegment,
+          objective: item.objective || targetRow.objective,
+          targetAudience: item.targetAudience || targetRow.targetAudience,
+          keyMessage: item.keyMessage || targetRow.keyMessage,
+          ctaText: item.ctaText || targetRow.ctaText,
+          landingUrl: item.landingUrl ?? targetRow.landingUrl,
+          startDate: item.startDate ?? targetRow.startDate,
+          endDate: item.endDate ?? targetRow.endDate,
+          estimatedReach: item.estimatedReach ?? targetRow.estimatedReach,
+          provenance: "inferred",
+          confidenceScore: item.confidenceScore,
+          sourceCitationsJson: JSON.stringify(item.sourceCitations),
+          ...(nextAds.length > 0 ? { adsJson: JSON.stringify(nextAds) } : {}),
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(campaigns.id, targetRow.id),
+            eq(campaigns.brandId, brandId),
+            eq(campaigns.status, "draft"),
+            eq(campaigns.lockedFieldsJson, "[]")
+          )
+        )
+        .returning({ id: campaigns.id });
+
+      if (updatedRes.length === 0) {
+        skippedLocked.push({
+          name: item.name,
+          existingCampaignId: targetRow.id,
+          code: "HUMAN_LOCKED",
+          reason: `Campaign "${targetRow.name}" became human-locked or non-draft concurrently.`,
+        });
+        continue;
+      }
+      updatedIds.push(targetRow.id);
+      continue;
+    }
+
+    let finalAds = item.ads;
+    if (finalAds.length > 0 && shouldAutoCacheMedia(options)) {
+      const cacheRes = await cacheCampaignAdsMedia(
+        { channel: item.channel, ads: finalAds },
+        { db, ...(options.mediaCache || {}) }
+      );
+      finalAds = cacheRes.ads;
+    }
+
+    const id = crypto.randomUUID();
+    const insertedRow: typeof campaigns.$inferSelect = {
+      id,
+      brandId,
+      name: item.name,
+      status: "draft",
+      objective: item.objective,
+      targetAudience: item.targetAudience,
+      keyMessage: item.keyMessage,
+      ctaText: item.ctaText,
+      landingUrl: item.landingUrl,
+      startDate: item.startDate,
+      endDate: item.endDate,
+      estimatedReach: item.estimatedReach,
+      sourceType: "agent_activation",
+      channel: item.channel,
+      country: item.country,
+      format: item.format,
+      theme: item.theme,
+      targetSegment: item.targetSegment,
+      provenance: "inferred",
+      confidenceScore: item.confidenceScore,
+      sourceCitationsJson: JSON.stringify(item.sourceCitations),
+      adsJson: JSON.stringify(finalAds),
+      lockedFieldsJson: "[]",
+      createdAt: now,
+      updatedAt: now,
+    };
+    await db.insert(campaigns).values(insertedRow);
+    existingRows.push(insertedRow);
+    createdIds.push(id);
+  }
+
+  // If every submitted activation was blocked by human-lock protection, fail with 409 HUMAN_LOCKED
+  if (
+    createdIds.length === 0 &&
+    updatedIds.length === 0 &&
+    skippedLocked.length > 0
+  ) {
+    throw new CampaignActivationError(
+      "HUMAN_LOCKED",
+      skippedLocked[0].reason,
+      409,
+      { skippedLocked }
+    );
+  }
+
+  const allTouchedIds = [...createdIds, ...updatedIds];
+  const touchedRows =
+    allTouchedIds.length > 0
+      ? await db
+          .select()
+          .from(campaigns)
+          .where(inArray(campaigns.id, allTouchedIds))
+      : [];
+  const hydratedById = new Map(
+    (await hydrateCampaignsWithOffers(touchedRows, db)).map((c) => [c.id, c])
+  );
+
+  return {
+    created: createdIds
+      .map((id) => hydratedById.get(id))
+      .filter((c): c is CampaignRecord => Boolean(c)),
+    updated: updatedIds
+      .map((id) => hydratedById.get(id))
+      .filter((c): c is CampaignRecord => Boolean(c)),
+    skippedLocked,
   };
 }

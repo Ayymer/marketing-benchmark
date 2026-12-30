@@ -65,12 +65,19 @@ export function computeHintLast4(plaintext: string): string {
 
 const SAFE_TREG_IDENTIFIERS = new Set([
   "treg_meta_ads",
+  "treg_meta_ads_free",
+  "treg_google_ads",
+  "treg_tiktok_ads",
+  "treg_linkedin_ads",
   "treg_api_token",
   "treg_page_search",
 ]);
 
-const SENSITIVE_QUERY_PARAM_RE =
-  /^(?:access_token|api_key|apikey|token|secret|client_secret|refresh_token|password|passwd|auth_token|id_token|session_token)$/i;
+export const SENSITIVE_QUERY_PARAM_RE =
+  /^(?:access[_-]?token|api[_-]?key|apikey|token|secret|client[_-]?secret|refresh[_-]?token|password|passwd|auth[_-]?token|id[_-]?token|session[_-]?token|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|x-goog-security-token|awsaccesskeyid|googleaccessid|signature|sig|private[_-]?key|sas[_-]?token|saskey)$/i;
+
+const FBCDN_PRECEDING_URL_RE =
+  /https:\/\/[a-z0-9.-]+\.fbcdn\.net\/[^\s"'<>]*$/i;
 
 /**
  * Scrubs ONLY explicit secret material (raw, URL-encoded, Base64-encoded).
@@ -188,9 +195,21 @@ export function redactSecretValue(
   // 5. Sensitive URL query parameters (inspecting URLSearchParams-decoded keys so %61ccess_token=... is caught; idempotent)
   out = out.replace(
     /([?&])([^=&#\s"'<>}\]]+)=((?:\[REDACTED\]|[^&#\s"'<>}\]]+))/gi,
-    (match, sep: string, rawKey: string, rawVal: string) => {
+    (match, sep: string, rawKey: string, rawVal: string, offset: number, fullStr: string) => {
       const decodedKey = decodeQueryParamKey(rawKey).trim();
       if (SENSITIVE_QUERY_PARAM_RE.test(decodedKey)) {
+        // Preserve public Facebook CDN image thumbnail URLs (`scontent*.fbcdn.net/...?sig=...`)
+        // during raw ad payload ingestion while redacting `sig` on all other URLs & error strings.
+        if (decodedKey.toLowerCase() === "sig") {
+          const preceding = fullStr.slice(Math.max(0, offset - 256), offset);
+          const trailing = fullStr.slice(offset, Math.min(fullStr.length, offset + 256));
+          if (
+            FBCDN_PRECEDING_URL_RE.test(preceding) &&
+            !/[?&](?:sv|se|sp|sr|saskey|x-amz-signature)=/i.test(`${preceding}${trailing}`)
+          ) {
+            return `${sep}${rawKey}=${rawVal}`;
+          }
+        }
         return `${sep}${rawKey}=[REDACTED]`;
       }
       return `${sep}${rawKey}=${rawVal}`;

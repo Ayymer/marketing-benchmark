@@ -7,6 +7,13 @@ import {
 import { sanitizeAgentOutput } from "@/lib/workspace/agent-sanitizer";
 import { BrandingValidationError } from "@/lib/workspace/branding-evidence-service";
 import { BRAND_PROFILE_FIELDS } from "@/lib/workspace/branding-service";
+import {
+  ACTIVATION_CHANNELS,
+  CAMPAIGN_FORMATS,
+  CAMPAIGN_TARGET_SEGMENTS,
+  CAMPAIGN_THEMES,
+  CampaignActivationError,
+} from "@/lib/workspace/campaigns-service";
 import { LibraryValidationError } from "@/lib/workspace/libraries-service";
 import {
   EXTERNAL_COMMS_CATEGORIES,
@@ -14,6 +21,10 @@ import {
   SECURITY_INCIDENT_CATEGORIES,
   SECURITY_INCIDENT_SEVERITIES,
 } from "@/lib/workspace/libraries-types";
+import {
+  CLIENT_POOL_CONFIDENCES,
+  TarifsValidationError,
+} from "@/lib/workspace/tarifs-types";
 
 const libraryCitationSchema = z.object({
   label: z.string().trim().min(1).max(160),
@@ -138,6 +149,152 @@ const unifiedDraftSchema = z.discriminatedUnion("target", [
     }),
     citations: z.array(brandingCitationSchema).max(40).optional(),
   }),
+  z.object({
+    target: z.literal("brand_activation"),
+    sourceAgent: z.string().max(120).optional(),
+    campaignId: z.string().min(1).max(80).optional(),
+    payload: z.object({
+      name: z.string().trim().min(1).max(160),
+      channel: z.enum(ACTIVATION_CHANNELS),
+      country: z.string().trim().min(2).max(3).optional(),
+      format: z.enum(CAMPAIGN_FORMATS).optional(),
+      theme: z.enum(CAMPAIGN_THEMES).optional(),
+      targetSegment: z.enum(CAMPAIGN_TARGET_SEGMENTS).optional(),
+      objective: z.string().max(160).optional(),
+      targetAudience: z.string().max(400).optional(),
+      keyMessage: z.string().max(600).optional(),
+      ctaText: z.string().max(80).optional(),
+      landingUrl: z.string().max(1000).nullable().optional(),
+      startDate: z.string().max(40).nullable().optional(),
+      endDate: z.string().max(40).nullable().optional(),
+      estimatedReach: z.string().max(80).nullable().optional(),
+      confidenceScore: z.number().int().min(0).max(100),
+      imageUrls: z.array(z.string().max(1000)).max(8).optional(),
+      videoPreviewUrl: z.string().max(1000).nullable().optional(),
+      videoUrl: z.string().max(1000).nullable().optional(),
+    }),
+    citations: z.array(libraryCitationSchema).max(20).optional(),
+  }),
+  z.object({
+    target: z.literal("tarif"),
+    sourceAgent: z.string().max(120).optional(),
+    scheduleId: z.string().min(1).max(80).optional(),
+    payload: z.object({
+      bankName: z.string().trim().min(1).max(140).optional(),
+      offerName: z.string().trim().min(1).max(160).optional(),
+      effectiveDate: z.string().max(64).nullable().optional(),
+      sourcePdfUrl: z.string().max(1000).nullable().optional(),
+      sourcePdfSha256: z.string().max(128).nullable().optional(),
+      monthlySubscriptionEur: z.number().finite().min(0).nullable().optional(),
+      annualAccountFeeEur: z.number().finite().min(0).nullable().optional(),
+      annualCardFeeEur: z.number().finite().min(0).nullable().optional(),
+      inactivityFeeMonthEur: z.number().finite().min(0).nullable().optional(),
+      freeEurAtmUnlimited: z.boolean().nullable().optional(),
+      freeEurAtmCountMonth: z.number().int().min(0).nullable().optional(),
+      freeEurAtmAmountMonthEur: z.number().finite().min(0).nullable().optional(),
+      paidAtmFeeEur: z.number().finite().min(0).nullable().optional(),
+      paidAtmFeePct: z.number().finite().min(0).nullable().optional(),
+      fxPaymentPct: z.number().finite().min(0).nullable().optional(),
+      fxPaymentFixedEur: z.number().finite().min(0).nullable().optional(),
+      fxWithdrawalPct: z.number().finite().min(0).nullable().optional(),
+      fxWithdrawalFixedEur: z.number().finite().min(0).nullable().optional(),
+      interventionCommissionEur: z.number().finite().min(0).nullable().optional(),
+      sepaRejectFeeEur: z.number().finite().min(0).nullable().optional(),
+      overdraftRateTaegPct: z.number().finite().min(0).nullable().optional(),
+      linkedOfferId: z.string().min(1).max(80).nullable().optional(),
+      frontDoorHook: z.string().max(300).optional(),
+      revenueLevers: z.array(z.string().max(80)).max(20).optional(),
+      monetizationNote: z.string().max(2000).optional(),
+      baseSnapshotFingerprint: z.string().max(128).optional(),
+      baseUpdatedAt: z.string().max(64).optional(),
+    }),
+    citations: z.array(libraryCitationSchema).max(20).optional(),
+  }),
+  z.object({
+    target: z.literal("client_pool"),
+    sourceAgent: z.string().max(120).optional(),
+    payload: z.object({
+      confidence: z.enum(CLIENT_POOL_CONFIDENCES).optional(),
+      acquisitionDemographics: z
+        .object({
+          poolLabel: z.literal("Active Acquisition Pool").optional(),
+          methodologyNote: z.string().max(600).optional(),
+          totalObservedEuReach: z.number().finite().min(0).optional(),
+          enrichedAdsCount: z.number().int().min(0).optional(),
+          malePct: z.number().finite().min(0).max(100).nullable().optional(),
+          femalePct: z.number().finite().min(0).max(100).nullable().optional(),
+          unknownPct: z.number().finite().min(0).max(100).nullable().optional(),
+          topAgeRange: z.string().max(30).nullable().optional(),
+          topAgePct: z.number().finite().min(0).max(100).nullable().optional(),
+          ageBreakdown: z
+            .array(
+              z.object({
+                ageRange: z.string().min(1).max(30),
+                reach: z.number().finite().min(0),
+                pct: z.number().finite().min(0).max(100),
+              })
+            )
+            .max(20)
+            .optional(),
+        })
+        .optional(),
+      geoDistribution: z
+        .object({
+          primaryCountry: z.string().max(12).optional(),
+          locations: z
+            .array(
+              z.object({
+                name: z.string().min(1).max(80),
+                reachWeightPct: z.number().finite().min(0).max(100),
+                source: z.string().max(60),
+              })
+            )
+            .max(30)
+            .optional(),
+          hqCity: z.string().max(100).nullable().optional(),
+          hqPostalCode: z.string().max(24).nullable().optional(),
+          openEstablishments: z.number().int().min(0).nullable().optional(),
+        })
+        .optional(),
+      segmentSignals: z
+        .array(
+          z.object({
+            signalType: z.enum([
+              "eu_dsa_demographics",
+              "campaign_intent",
+              "mobile_app",
+              "offer_tier",
+              "sirene_regional",
+              "manual",
+            ]),
+            label: z.string().min(1).max(140),
+            detail: z.string().max(400),
+            personaImpact: z
+              .enum([
+                "everyday_digital_pct",
+                "frequent_traveler_pct",
+                "investor_affluent_pct",
+                "occasional_edge_pct",
+              ])
+              .optional(),
+            evidenceRef: z.string().max(160).optional(),
+          })
+        )
+        .max(40)
+        .optional(),
+      personaMix: z
+        .object({
+          everyday_digital_pct: z.number().finite().min(0).optional(),
+          frequent_traveler_pct: z.number().finite().min(0).optional(),
+          investor_affluent_pct: z.number().finite().min(0).optional(),
+          occasional_edge_pct: z.number().finite().min(0).optional(),
+        })
+        .optional(),
+      baseSnapshotFingerprint: z.string().max(128).optional(),
+      baseUpdatedAt: z.string().max(64).optional(),
+    }),
+    citations: z.array(libraryCitationSchema).max(20).optional(),
+  }),
 ]);
 
 export async function POST(
@@ -171,7 +328,9 @@ export async function POST(
     if (
       err instanceof AgentHubError ||
       err instanceof LibraryValidationError ||
-      err instanceof BrandingValidationError
+      err instanceof BrandingValidationError ||
+      err instanceof CampaignActivationError ||
+      err instanceof TarifsValidationError
     ) {
       return NextResponse.json(
         sanitizeAgentOutput({

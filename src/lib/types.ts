@@ -67,6 +67,9 @@ export interface BrandOverrides {
   appleAppId?: string | null;
   googlePlayId?: string | null;
   metaPageId?: string | null;
+  googleAdvertiserDomain?: string | null;
+  tiktokAdvertiserQuery?: string | null;
+  linkedinAdvertiserName?: string | null;
   adTopicFilter?: {
     includeKeywords?: string[];
     excludeKeywords?: string[];
@@ -327,6 +330,10 @@ export interface PaidAdSampleItem {
   collationCount?: number | null;
   imageUrls?: string[];
   videoPreviewUrl?: string | null;
+  videoHdUrl?: string | null;
+  videoSdUrl?: string | null;
+  videoUrl?: string | null;
+  videoHeight?: number | null;
   landingUrl?: string | null;
   impressionRank?: number | null;
   isEuDsaEligible?: boolean | null;
@@ -334,12 +341,16 @@ export interface PaidAdSampleItem {
   euTargetSummary?: EuTargetSummary | null;
   euDemographics?: EuDemographics | null;
   hasVideo?: boolean;
+  channel?: string | null;
+  country?: string | null;
 }
 
 export interface PaidAdsValue {
   mode: "link_only" | "advertiser_snapshot";
+  channel?: string;
   country?: string;
   metaPageId?: string | null;
+  targetIdentifier?: string | null;
   activeAdCount?: number | null;
   adsReturned?: number;
   truncated?: boolean;
@@ -387,12 +398,12 @@ export interface RunProgress {
 export function normalizeDomain(input: string): string {
   const raw = String(input || "").trim();
   if (!raw || /[\u0000-\u001f\u007f]/.test(raw)) {
-    throw new Error(`Invalid domain: "${input}"`);
+    throw new Error("Invalid domain: empty or contains disallowed control characters.");
   }
 
-  // Reject credential-bearing URLs or user@host inputs (e.g. https://user:pass@example.com or user:pass@host)
+  // Reject credential-bearing URLs or user@host inputs without echoing raw credentials
   if (raw.includes("@")) {
-    throw new Error(`Invalid domain (credentials not allowed): "${input}"`);
+    throw new Error("Invalid domain (credentials not allowed).");
   }
 
   let candidate = raw;
@@ -401,13 +412,13 @@ export function normalizeDomain(input: string): string {
     try {
       parsed = new URL(raw);
     } catch {
-      throw new Error(`Invalid domain: "${input}"`);
+      throw new Error("Invalid domain URL format.");
     }
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      throw new Error(`Invalid domain protocol: "${input}"`);
+      throw new Error(`Invalid domain protocol: "${parsed.protocol}"`);
     }
     if (parsed.username || parsed.password) {
-      throw new Error(`Invalid domain (credentials not allowed): "${input}"`);
+      throw new Error("Invalid domain (credentials not allowed).");
     }
     candidate = parsed.hostname;
   } else {
@@ -416,7 +427,7 @@ export function normalizeDomain(input: string): string {
 
   // Reject embedded port or colons in domain field
   if (candidate.includes(":")) {
-    throw new Error(`Invalid domain: "${input}"`);
+    throw new Error("Invalid domain: ports and colons are not allowed.");
   }
 
   const cleaned = candidate.toLowerCase().replace(/^www\./, "").replace(/\.$/, "");
@@ -427,7 +438,7 @@ export function normalizeDomain(input: string): string {
     /\s/.test(cleaned) ||
     !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(cleaned)
   ) {
-    throw new Error(`Invalid domain: "${input}"`);
+    throw new Error("Invalid domain format.");
   }
   return cleaned;
 }

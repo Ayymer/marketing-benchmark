@@ -309,13 +309,26 @@ export const campaigns = sqliteTable(
     startDate: text("start_date"),
     endDate: text("end_date"),
     estimatedReach: text("estimated_reach"),
-    sourceType: text("source_type").notNull().default("manual"), // manual | treg_meta_ads | hybrid
+    sourceType: text("source_type").notNull().default("manual"), // manual | treg_meta_ads | treg_google_ads | treg_tiktok_ads | treg_linkedin_ads | agent_activation | hybrid
+    channel: text("channel").notNull().default("meta"), // meta | google_youtube | tiktok | linkedin | tv_cinema | ooh_print | sponsoring | events | partnerships | press
+    country: text("country").notNull().default("FR"),
+    format: text("format").notNull().default("image"), // video | image | carousel | activation_event | print_ooh
+    theme: text("theme").notNull().default("other"), // premium_metal | everyday_banking | travel | savings_investing | credit_mortgage | youth | brand_sponsoring | other
+    targetSegment: text("target_segment").notNull().default("general_brand"), // premium_affluent | mass_market | youth_student | travelers | pro_sme | general_brand
+    provenance: text("provenance").notNull().default("observed"), // observed | inferred
+    confidenceScore: integer("confidence_score"),
+    sourceCitationsJson: text("source_citations_json").notNull().default("[]"),
     adsJson: text("ads_json").notNull().default("[]"),
     lockedFieldsJson: text("locked_fields_json").notNull().default("[]"),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
   },
-  (table) => [index("idx_campaigns_brand_id").on(table.brandId)]
+  (table) => [
+    index("idx_campaigns_brand_id").on(table.brandId),
+    index("idx_campaigns_channel").on(table.channel),
+    index("idx_campaigns_theme").on(table.theme),
+    index("idx_campaigns_status").on(table.status),
+  ]
 );
 
 export const offerCampaigns = sqliteTable(
@@ -496,6 +509,204 @@ export const swipeBoardItems = sqliteTable(
       table.brandId,
       table.itemType,
       table.refId
+    ),
+  ]
+);
+
+/* =========================================================================
+ * F1A Pond-Style Permanent Local Media Cache & Workspace Media Settings
+ * ========================================================================= */
+
+export const cachedMediaAssets = sqliteTable(
+  "cached_media_assets",
+  {
+    id: text("id").primaryKey(),
+    contentSha256: text("content_sha256").notNull(),
+    sourceUrl: text("source_url").notNull(),
+    localRelPath: text("local_rel_path").notNull(),
+    mimeType: text("mime_type").notNull(),
+    mediaKind: text("media_kind").notNull(), // image | thumbnail | video
+    width: integer("width"),
+    height: integer("height"),
+    durationSec: real("duration_sec"),
+    sizeBytes: integer("size_bytes").notNull().default(0),
+    resolutionCap: text("resolution_cap"), // e.g. 720p | original | null
+    status: text("status").notNull().default("cached"), // cached | failed | skipped
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [
+    index("idx_cached_media_assets_sha256").on(table.contentSha256),
+    index("idx_cached_media_assets_source_url").on(table.sourceUrl),
+  ]
+);
+
+export const workspaceMediaSettings = sqliteTable("workspace_media_settings", {
+  id: text("id").primaryKey(), // singleton 'default'
+  channelVideoPoliciesJson: text("channel_video_policies_json")
+    .notNull()
+    .default(
+      '{"meta":true,"tiktok":true,"linkedin":true,"google_youtube":false,"tv_cinema":false}'
+    ),
+  maxCacheMb: integer("max_cache_mb").notNull().default(2048),
+  updatedAt: text("updated_at").notNull(),
+});
+
+/* =========================================================================
+ * B4 French Tarifs, Brochure PDF Watcher & Client Pool Monetization Tables
+ * ========================================================================= */
+
+export const feeSchedules = sqliteTable(
+  "fee_schedules",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    brandId: text("brand_id").references(() => projectBrands.id, {
+      onDelete: "cascade",
+    }),
+    bankName: text("bank_name").notNull(),
+    offerName: text("offer_name").notNull(),
+    isMarketBenchmark: integer("is_market_benchmark", { mode: "boolean" })
+      .notNull()
+      .default(false),
+    effectiveDate: text("effective_date"),
+    sourceType: text("source_type").notNull().default("manual"), // datagouv_csv | dit_pdf | tarifs_gouv | agent_mcp | manual
+    sourcePdfUrl: text("source_pdf_url"),
+    sourcePdfSha256: text("source_pdf_sha256"),
+    humanLocked: integer("human_locked", { mode: "boolean" })
+      .notNull()
+      .default(false),
+    citationsJson: text("citations_json").notNull().default("[]"),
+    // Standardized CCSF / DIT fee columns
+    monthlySubscriptionEur: real("monthly_subscription_eur"),
+    annualAccountFeeEur: real("annual_account_fee_eur"),
+    annualCardFeeEur: real("annual_card_fee_eur"),
+    inactivityFeeMonthEur: real("inactivity_fee_month_eur"),
+    freeEurAtmUnlimited: integer("free_eur_atm_unlimited", { mode: "boolean" }),
+    freeEurAtmCountMonth: integer("free_eur_atm_count_month"),
+    freeEurAtmAmountMonthEur: real("free_eur_atm_amount_month_eur"),
+    paidAtmFeeEur: real("paid_atm_fee_eur"),
+    paidAtmFeePct: real("paid_atm_fee_pct"),
+    fxPaymentPct: real("fx_payment_pct"),
+    fxPaymentFixedEur: real("fx_payment_fixed_eur"),
+    fxWithdrawalPct: real("fx_withdrawal_pct"),
+    fxWithdrawalFixedEur: real("fx_withdrawal_fixed_eur"),
+    interventionCommissionEur: real("intervention_commission_eur"),
+    sepaRejectFeeEur: real("sepa_reject_fee_eur"),
+    overdraftRateTaegPct: real("overdraft_rate_taeg_pct"),
+    // Monetization overlay
+    linkedOfferId: text("linked_offer_id").references(() => offers.id, {
+      onDelete: "set null",
+    }),
+    frontDoorHook: text("front_door_hook").notNull().default(""),
+    revenueLeversJson: text("revenue_levers_json").notNull().default("[]"),
+    monetizationNote: text("monetization_note").notNull().default(""),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("idx_fee_schedules_project_id").on(table.projectId),
+    index("idx_fee_schedules_project_brand").on(table.projectId, table.brandId),
+    index("idx_fee_schedules_project_benchmark").on(
+      table.projectId,
+      table.isMarketBenchmark
+    ),
+  ]
+);
+
+export const tarifPdfWatches = sqliteTable(
+  "tarif_pdf_watches",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => projectBrands.id, { onDelete: "cascade" }),
+    label: text("label").notNull(),
+    pdfUrl: text("pdf_url").notNull(),
+    etag: text("etag"),
+    lastModified: text("last_modified"),
+    lastSha256: text("last_sha256"),
+    lastByteLength: integer("last_byte_length"),
+    lastCheckedAt: text("last_checked_at"),
+    lastChangedAt: text("last_changed_at"),
+    status: text("status").notNull().default("active"), // active | changed | unchanged | error
+    lastError: text("last_error"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("idx_tarif_pdf_watches_project_brand").on(
+      table.projectId,
+      table.brandId
+    ),
+    uniqueIndex("idx_tarif_pdf_watches_unique_url").on(
+      table.projectId,
+      table.brandId,
+      table.pdfUrl
+    ),
+  ]
+);
+
+export const feeScheduleSnapshots = sqliteTable(
+  "fee_schedule_snapshots",
+  {
+    id: text("id").primaryKey(),
+    feeScheduleId: text("fee_schedule_id")
+      .notNull()
+      .references(() => feeSchedules.id, { onDelete: "cascade" }),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    brandId: text("brand_id").references(() => projectBrands.id, {
+      onDelete: "cascade",
+    }),
+    capturedAt: text("captured_at").notNull(),
+    sourceType: text("source_type").notNull(),
+    sourcePdfSha256: text("source_pdf_sha256"),
+    feesJson: text("fees_json").notNull(),
+  },
+  (table) => [
+    index("idx_fee_schedule_snapshots_schedule_captured").on(
+      table.feeScheduleId,
+      table.capturedAt
+    ),
+    index("idx_fee_schedule_snapshots_project").on(table.projectId),
+  ]
+);
+
+export const clientPoolEstimates = sqliteTable(
+  "client_pool_estimates",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => projectBrands.id, { onDelete: "cascade" }),
+    confidence: text("confidence").notNull().default("low"), // low | medium | high
+    acquisitionDemographicsJson: text("acquisition_demographics_json")
+      .notNull()
+      .default("{}"),
+    geoDistributionJson: text("geo_distribution_json").notNull().default("{}"),
+    segmentSignalsJson: text("segment_signals_json").notNull().default("[]"),
+    personaMixJson: text("persona_mix_json").notNull().default("{}"),
+    humanLocked: integer("human_locked", { mode: "boolean" })
+      .notNull()
+      .default(false),
+    citationsJson: text("citations_json").notNull().default("[]"),
+    computedAt: text("computed_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("idx_client_pool_estimates_project").on(table.projectId),
+    uniqueIndex("idx_client_pool_estimates_unique_brand").on(
+      table.projectId,
+      table.brandId
     ),
   ]
 );

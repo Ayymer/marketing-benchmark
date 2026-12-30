@@ -22,15 +22,21 @@ import {
 } from "../vault/store";
 import {
   ALLOWLISTED_TREG_ENDPOINT,
+  ANYAPI_LINKEDIN_ADS_ENDPOINT,
   assertAllowlistedTregEndpoint,
   assertTregOriginUrl,
+  HARVESTAPI_LINKEDIN_ADS_ENDPOINT,
   microToUsd,
+  SCRAPECREATORS_GOOGLE_ADS_ENDPOINT,
+  SCRAPECREATORS_TIKTOK_ADS_ENDPOINT,
   SCRAPECREATORS_TREG_ENDPOINT,
   TREG_ALLOWED_ORIGIN,
   TregPolicyError,
   verifyFreshTregPrice,
   type TregPriceFetcher,
 } from "./pricing";
+import { getTregEndpointMeta } from "./endpoints";
+import type { CampaignChannel } from "../workspace/campaign-taxonomy";
 import type {
   BrandOverrides,
   ObservationLink,
@@ -55,13 +61,17 @@ export interface NormalizedTregTarget {
   brandName: string;
   domain: string;
   metaPageId: string;
+  targetIdentifier: string;
+  channel: CampaignChannel;
   country: string;
   cacheKey: string;
 }
 
 interface DeduplicatedTregOperation {
-  operationKey: string; // normalized (endpoint, country, metaPageId) hash == cacheKey
+  operationKey: string; // normalized (endpoint, country, targetIdentifier) hash == cacheKey
   metaPageId: string;
+  targetIdentifier: string;
+  channel: CampaignChannel;
   country: string;
   brands: NormalizedTregTarget[];
 }
@@ -70,6 +80,7 @@ export interface TregQuoteResult {
   approvalTokenId: string;
   projectId: string;
   endpoint: string;
+  channel: CampaignChannel;
   unitPriceUsd: number;
   unitPriceMicro: number;
   cachedCalls: number;
@@ -82,6 +93,7 @@ export interface TregQuoteResult {
     brandName: string;
     domain: string;
     metaPageId: string;
+    targetIdentifier?: string;
     cached: boolean;
     deduplicatedTarget?: boolean;
     estimatedCostUsd: number;
@@ -92,6 +104,7 @@ export interface TregExecuteResult {
   runId: string;
   projectId: string;
   endpoint: string;
+  channel: CampaignChannel;
   quotedCostUsd: number;
   actualCostUsd: number | null;
   costStatus: "free" | "confirmed" | "uncertain" | "not_charged";
@@ -167,6 +180,8 @@ function groupDeduplicatedOperations(
       op = {
         operationKey: target.cacheKey,
         metaPageId: target.metaPageId,
+        targetIdentifier: target.targetIdentifier,
+        channel: target.channel,
         country: target.country,
         brands: [],
       };
@@ -175,6 +190,77 @@ function groupDeduplicatedOperations(
     op.brands.push(target);
   }
   return [...byKey.values()];
+}
+
+function buildTregCallUrl(
+  endpoint: string,
+  op: Pick<DeduplicatedTregOperation, "metaPageId" | "targetIdentifier" | "country">
+): string {
+  let callParams: URLSearchParams;
+  switch (endpoint) {
+    case SCRAPECREATORS_TREG_ENDPOINT:
+      callParams = new URLSearchParams({
+        pageId: op.metaPageId,
+        country: op.country,
+        status: "ACTIVE",
+        sort_by: "total_impressions",
+      });
+      break;
+    case SCRAPECREATORS_GOOGLE_ADS_ENDPOINT:
+      callParams = new URLSearchParams({
+        domain: op.targetIdentifier,
+        country: op.country,
+      });
+      break;
+    case SCRAPECREATORS_TIKTOK_ADS_ENDPOINT:
+      callParams = new URLSearchParams({
+        query: op.targetIdentifier,
+        country: op.country,
+      });
+      break;
+    case ANYAPI_LINKEDIN_ADS_ENDPOINT:
+    case HARVESTAPI_LINKEDIN_ADS_ENDPOINT:
+      callParams = new URLSearchParams({
+        query: op.targetIdentifier,
+        country: op.country,
+      });
+      break;
+    default:
+      callParams = new URLSearchParams({
+        page_id: op.metaPageId,
+        country: op.country,
+      });
+      break;
+  }
+  return `${TREG_ALLOWED_ORIGIN}/call/${endpoint}?${callParams.toString()}`;
+}
+
+function buildChannelDeepLink(
+  endpoint: string,
+  op: Pick<DeduplicatedTregOperation, "metaPageId" | "targetIdentifier" | "country" | "channel">
+): ObservationLink {
+  switch (op.channel) {
+    case "google_youtube":
+      return {
+        label: `Google Ads Transparency (${op.targetIdentifier})`,
+        url: `https://adstransparency.google.com/?region=${encodeURIComponent(op.country)}&domain=${encodeURIComponent(op.targetIdentifier)}`,
+      };
+    case "tiktok":
+      return {
+        label: `TikTok Ad Library (${op.targetIdentifier})`,
+        url: `https://library.tiktok.com/ads?region=${encodeURIComponent(op.country)}&adv_name=${encodeURIComponent(op.targetIdentifier)}`,
+      };
+    case "linkedin":
+      return {
+        label: `LinkedIn Ad Library (${op.targetIdentifier})`,
+        url: `https://www.linkedin.com/ad-library/search?accountOwner=${encodeURIComponent(op.targetIdentifier)}&countries=${encodeURIComponent(op.country)}`,
+      };
+    default:
+      return {
+        label: `Meta Ad Library (Page ${op.metaPageId})`,
+        url: `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=${encodeURIComponent(op.country)}&view_all_page_id=${encodeURIComponent(op.metaPageId)}`,
+      };
+  }
 }
 
 async function resolveTargets(
@@ -188,6 +274,7 @@ async function resolveTargets(
   operations: DeduplicatedTregOperation[];
   allBrands: Array<typeof projectBrands.$inferSelect>;
 }> {
+  const endpointMeta = getTregEndpointMeta(endpoint);
   const projRows = await db
     .select()
     .from(projects)
@@ -207,15 +294,19 @@ async function resolveTargets(
   const selected =
     brandIds && brandIds.length > 0
       ? allBrands.filter((b) => brandIds.includes(b.id))
-      : allBrands.filter((b) => {
-          const ov = safeJsonParse<BrandOverrides>(b.overridesJson, {});
-          return Boolean(ov.metaPageId?.trim());
-        });
+      : endpointMeta.targetKind === "meta_page_id"
+        ? allBrands.filter((b) => {
+            const ov = safeJsonParse<BrandOverrides>(b.overridesJson, {});
+            return Boolean(ov.metaPageId?.trim());
+          })
+        : allBrands;
 
   if (selected.length === 0) {
     throw new TregPolicyError(
       "MISSING_META_PAGE_ID",
-      "No brand selected with a pinned Meta Page ID. Open Brand Settings and pin its Meta Page ID first.",
+      endpointMeta.targetKind === "meta_page_id"
+        ? "No brand selected with a pinned Meta Page ID. Open Brand Settings and pin its Meta Page ID first."
+        : "No brands selected for Treg multi-channel enrichment.",
       400
     );
   }
@@ -223,22 +314,48 @@ async function resolveTargets(
   const targets: NormalizedTregTarget[] = [];
   for (const b of selected) {
     const ov = safeJsonParse<BrandOverrides>(b.overridesJson, {});
-    const metaPageId = ov.metaPageId?.trim() || "";
-    if (!metaPageId) {
+    const country = project.country.toUpperCase();
+    let targetIdentifier = "";
+
+    if (endpointMeta.targetKind === "meta_page_id") {
+      const metaPageId = ov.metaPageId?.trim() || "";
+      if (!metaPageId) {
+        throw new TregPolicyError(
+          "MISSING_META_PAGE_ID",
+          `Brand "${b.name}" (${b.domain}) does not have a pinned Meta Page ID. Pin it in Brand Settings before requesting Treg Meta Ads enrichment.`,
+          400
+        );
+      }
+      targetIdentifier = metaPageId;
+    } else if (endpointMeta.targetKind === "domain") {
+      targetIdentifier = (ov.googleAdvertiserDomain?.trim() || b.domain || "")
+        .toLowerCase()
+        .replace(/^www\./, "");
+    } else if (endpointMeta.channel === "tiktok") {
+      targetIdentifier =
+        ov.tiktokAdvertiserQuery?.trim() || b.name.trim() || b.domain.trim();
+    } else {
+      targetIdentifier =
+        ov.linkedinAdvertiserName?.trim() || b.name.trim() || b.domain.trim();
+    }
+
+    if (!targetIdentifier) {
       throw new TregPolicyError(
         "MISSING_META_PAGE_ID",
-        `Brand "${b.name}" (${b.domain}) does not have a pinned Meta Page ID. Pin it in Brand Settings before requesting Treg Meta Ads enrichment.`,
+        `Brand "${b.name}" (${b.domain}) is missing a target identifier for ${endpoint}.`,
         400
       );
     }
-    const country = project.country.toUpperCase();
+
     targets.push({
       brandId: b.id,
       brandName: b.name,
       domain: b.domain,
-      metaPageId,
+      metaPageId: targetIdentifier,
+      targetIdentifier,
+      channel: endpointMeta.channel,
       country,
-      cacheKey: makeTregCacheKey(endpoint, metaPageId, country),
+      cacheKey: makeTregCacheKey(endpoint, targetIdentifier, country),
     });
   }
 
@@ -259,10 +376,16 @@ async function getValidCacheRow(
   return rows[0] || null;
 }
 
+type PaidOperationReservationResult =
+  | { status: "reserved" }
+  | { status: "cached"; cachedRow: typeof collectorCache.$inferSelect };
+
 /**
  * Atomically reserves a cross-worker SQLite `paid_operations` row in `in_flight` state.
  * Fails closed with `DUPLICATE_IN_FLIGHT` if another worker/connection holds an active
- * `in_flight` reservation for the same normalized `(endpoint, metaPageId, country)`.
+ * `in_flight` reservation for the same normalized `(endpoint, metaPageId, country)`,
+ * and rechecks live `collector_cache` inside the same atomic transaction so a concurrent
+ * execution that already populated the cache never triggers a duplicate paid call.
  */
 function acquirePaidOperationReservation(params: {
   db: AppDb;
@@ -273,7 +396,7 @@ function acquirePaidOperationReservation(params: {
   runId: string;
   approvalTokenId: string;
   idempotencyKey: string;
-}): void {
+}): PaidOperationReservationResult {
   const sqlite = getSqliteFromAppDb(params.db);
   if (!sqlite) {
     throw new Error("SQLite handle unavailable for paid operation reservation.");
@@ -282,7 +405,7 @@ function acquirePaidOperationReservation(params: {
   const nowIso = new Date(nowMs).toISOString();
   const leaseExpiresAt = new Date(nowMs + PAID_OP_LEASE_MS).toISOString();
 
-  const tx = sqlite.transaction(() => {
+  const tx = sqlite.transaction((): PaidOperationReservationResult => {
     // Reconcile any expired in_flight reservation on this key to uncertain first
     sqlite
       .prepare(
@@ -301,9 +424,46 @@ function acquirePaidOperationReservation(params: {
     if (existing && existing.status === "in_flight" && existing.expires_at > nowIso) {
       throw new TregPolicyError(
         "DUPLICATE_IN_FLIGHT",
-        `A paid Treg request for Meta Page ID ${params.metaPageId} (${params.country}) is already in flight. Refusing concurrent duplicate charge.`,
+        `A paid Treg request for ${params.metaPageId} (${params.country}) is already in flight. Refusing concurrent duplicate charge.`,
         409
       );
+    }
+
+    // Recheck live collector_cache atomically BEFORE acquiring an in_flight reservation:
+    // if another concurrent execution populated the cache after our quote/snapshot was taken,
+    // skip paid dispatch completely (zero duplicate provider call).
+    const freshCache = sqlite
+      .prepare(
+        `SELECT cache_key, capability, provider, domain, payload_json, fetched_at, expires_at
+         FROM collector_cache
+         WHERE cache_key = ? AND expires_at > ?
+         LIMIT 1`
+      )
+      .get(params.operationKey, nowIso) as
+      | {
+          cache_key: string;
+          capability: string;
+          provider: string;
+          domain: string;
+          payload_json: string;
+          fetched_at: string;
+          expires_at: string;
+        }
+      | undefined;
+
+    if (freshCache) {
+      return {
+        status: "cached",
+        cachedRow: {
+          cacheKey: freshCache.cache_key,
+          capability: freshCache.capability,
+          provider: freshCache.provider,
+          domain: freshCache.domain,
+          payloadJson: freshCache.payload_json,
+          fetchedAt: freshCache.fetched_at,
+          expiresAt: freshCache.expires_at,
+        },
+      };
     }
 
     if (existing) {
@@ -337,7 +497,7 @@ function acquirePaidOperationReservation(params: {
       if (info.changes === 0) {
         throw new TregPolicyError(
           "DUPLICATE_IN_FLIGHT",
-          `A paid Treg request for Meta Page ID ${params.metaPageId} (${params.country}) is already in flight.`,
+          `A paid Treg request for ${params.metaPageId} (${params.country}) is already in flight.`,
           409
         );
       }
@@ -366,16 +526,18 @@ function acquirePaidOperationReservation(params: {
         if (/UNIQUE|PRIMARY/i.test(msg)) {
           throw new TregPolicyError(
             "DUPLICATE_IN_FLIGHT",
-            `A paid Treg request for Meta Page ID ${params.metaPageId} (${params.country}) is already in flight.`,
+            `A paid Treg request for ${params.metaPageId} (${params.country}) is already in flight.`,
             409
           );
         }
         throw err;
       }
     }
+
+    return { status: "reserved" };
   });
 
-  tx();
+  return tx();
 }
 
 async function updatePaidOperationStatus(
@@ -412,6 +574,7 @@ export async function quoteTregMetaAdsEnrichment(
   const db = deps.db || getDb();
   const endpoint = params.endpoint || ALLOWLISTED_TREG_ENDPOINT;
   assertAllowlistedTregEndpoint(endpoint);
+  const endpointMeta = getTregEndpointMeta(endpoint);
 
   // Fails closed if Vault master key is missing/invalid
   const secret = await readDecryptedConnectorSecret(TREG_SECRET_KEY, deps);
@@ -462,6 +625,7 @@ export async function quoteTregMetaAdsEnrichment(
       brandName: target.brandName,
       domain: target.domain,
       metaPageId: target.metaPageId,
+      targetIdentifier: target.targetIdentifier,
       cached: isCached,
       deduplicatedTarget: isDuplicateOfSamePage || undefined,
       estimatedCostUsd: isCached || isDuplicateOfSamePage ? 0 : priceQuote.unitPriceUsd,
@@ -490,6 +654,7 @@ export async function quoteTregMetaAdsEnrichment(
     approvalTokenId,
     projectId: params.projectId,
     endpoint,
+    channel: endpointMeta.channel,
     unitPriceUsd: priceQuote.unitPriceUsd,
     unitPriceMicro: priceQuote.unitPriceMicro,
     cachedCalls,
@@ -526,14 +691,27 @@ function extractSanitizedAdImageUrls(
 
   const inspectImageContainer = (obj: Record<string, unknown>) => {
     pushCandidate(obj.image_url);
+    pushCandidate(obj.imageUrl);
     pushCandidate(obj.resized_image_url);
     pushCandidate(obj.original_image_url);
     pushCandidate(obj.thumbnail_url);
+    pushCandidate(obj.thumbnailUrl);
     pushCandidate(obj.preview_image_url);
+    pushCandidate(obj.preview_url);
+    pushCandidate(obj.previewUrl);
+    pushCandidate(obj.cover_image);
+    pushCandidate(obj.coverImage);
+    pushCandidate(obj.poster_url);
+    pushCandidate(obj.posterUrl);
+    pushCandidate(obj.media_url);
+    pushCandidate(obj.mediaUrl);
     pushCandidate(obj.video_preview_image_url);
 
     if (Array.isArray(obj.image_urls)) {
       for (const u of obj.image_urls) pushCandidate(u);
+    }
+    if (Array.isArray(obj.imageUrls)) {
+      for (const u of obj.imageUrls) pushCandidate(u);
     }
     if (Array.isArray(obj.images)) {
       for (const img of obj.images) {
@@ -658,6 +836,10 @@ export function extractMediaFromAdSnapshot(
   displayFormat: string | null;
   imageUrls: string[];
   videoPreviewUrl: string | null;
+  videoHdUrl: string | null;
+  videoSdUrl: string | null;
+  videoUrl: string | null;
+  videoHeight: number | null;
   landingUrl: string | null;
 } {
   if (!snapshot) {
@@ -665,6 +847,10 @@ export function extractMediaFromAdSnapshot(
       displayFormat: null,
       imageUrls: [],
       videoPreviewUrl: null,
+      videoHdUrl: null,
+      videoSdUrl: null,
+      videoUrl: null,
+      videoHeight: null,
       landingUrl: null,
     };
   }
@@ -700,18 +886,47 @@ export function extractMediaFromAdSnapshot(
   }
 
   let videoPreviewUrl: string | null = null;
-  const pickVideoPreview = (raw: unknown) => {
-    if (videoPreviewUrl || typeof raw !== "string") return;
-    const safe = sanitizeHttpUrl(raw);
-    if (safe) videoPreviewUrl = safe;
+  let videoHdUrl: string | null = null;
+  let videoSdUrl: string | null = null;
+  let videoUrl: string | null = null;
+  let videoHeight: number | null = null;
+
+  const pickUrl = (current: string | null, raw: unknown): string | null => {
+    if (current || typeof raw !== "string") return current;
+    return sanitizeHttpUrl(raw);
   };
+  const pickHeight = (raw: unknown) => {
+    if (videoHeight !== null) return;
+    if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+      videoHeight = Math.round(raw);
+    }
+  };
+
   for (const card of cards) {
-    pickVideoPreview(card.video_preview_image_url);
+    videoPreviewUrl = pickUrl(videoPreviewUrl, card.video_preview_image_url);
+    videoHdUrl = pickUrl(videoHdUrl, card.video_hd_url || card.videoHdUrl);
+    videoSdUrl = pickUrl(videoSdUrl, card.video_sd_url || card.videoSdUrl);
+    videoUrl = pickUrl(videoUrl, card.video_url || card.videoUrl);
+    pickHeight(card.video_height ?? card.height);
   }
   for (const vid of videos) {
-    pickVideoPreview(vid.video_preview_image_url || vid.thumbnail_url);
+    videoPreviewUrl = pickUrl(
+      videoPreviewUrl,
+      vid.video_preview_image_url || vid.thumbnail_url || vid.thumbnailUrl
+    );
+    videoHdUrl = pickUrl(videoHdUrl, vid.video_hd_url || vid.videoHdUrl || vid.hd_url);
+    videoSdUrl = pickUrl(videoSdUrl, vid.video_sd_url || vid.videoSdUrl || vid.sd_url);
+    videoUrl = pickUrl(videoUrl, vid.video_url || vid.videoUrl || vid.url);
+    pickHeight(vid.video_height ?? vid.height);
   }
-  pickVideoPreview(snapshot.video_preview_image_url);
+  videoPreviewUrl = pickUrl(
+    videoPreviewUrl,
+    snapshot.video_preview_image_url || snapshot.thumbnail_url || snapshot.poster_url
+  );
+  videoHdUrl = pickUrl(videoHdUrl, snapshot.video_hd_url || snapshot.videoHdUrl);
+  videoSdUrl = pickUrl(videoSdUrl, snapshot.video_sd_url || snapshot.videoSdUrl);
+  videoUrl = pickUrl(videoUrl, snapshot.video_url || snapshot.videoUrl);
+  pickHeight(snapshot.video_height ?? snapshot.height);
 
   let landingUrl: string | null = null;
   const candidateLinks: unknown[] = [snapshot.link_url];
@@ -731,6 +946,10 @@ export function extractMediaFromAdSnapshot(
     displayFormat,
     imageUrls: [...imageSet],
     videoPreviewUrl,
+    videoHdUrl,
+    videoSdUrl,
+    videoUrl,
+    videoHeight,
     landingUrl,
   };
 }
@@ -781,6 +1000,11 @@ export function parseTregAdvertiserPayload(
   const parsed = parsedRaw as Record<string, unknown>;
   const bodyContainer = isPlainObj(parsed.body) ? parsed.body : undefined;
   const outputObj = isPlainObj(parsed.output) ? parsed.output : undefined;
+  const dataObj = isPlainObj(parsed.data) ? parsed.data : undefined;
+  const endpointMeta = getTregEndpointMeta(
+    options.endpoint || ALLOWLISTED_TREG_ENDPOINT
+  );
+  const channel = endpointMeta.channel;
 
   // Strictly require an explicit array of ads in a recognized container field
   let rawAds: unknown[] | null = null;
@@ -790,9 +1014,31 @@ export function parseTregAdvertiserPayload(
   else if (Array.isArray(parsed.results)) {
     rawAds = parsed.results;
     fromResultsContainer = true;
+  } else if (Array.isArray(parsed.creatives)) {
+    rawAds = parsed.creatives;
+  } else if (Array.isArray(parsed.search_results)) {
+    rawAds = parsed.search_results;
+    fromResultsContainer = true;
+  } else if (Array.isArray(parsed.elements)) {
+    rawAds = parsed.elements;
   } else if (bodyContainer && Array.isArray(bodyContainer.results)) {
     rawAds = bodyContainer.results;
     fromResultsContainer = true;
+  } else if (bodyContainer && Array.isArray(bodyContainer.ads)) {
+    rawAds = bodyContainer.ads;
+  } else if (bodyContainer && Array.isArray(bodyContainer.data)) {
+    rawAds = bodyContainer.data;
+  } else if (bodyContainer && Array.isArray(bodyContainer.creatives)) {
+    rawAds = bodyContainer.creatives;
+  } else if (bodyContainer && Array.isArray(bodyContainer.elements)) {
+    rawAds = bodyContainer.elements;
+  } else if (dataObj && Array.isArray(dataObj.ads)) {
+    rawAds = dataObj.ads;
+  } else if (dataObj && Array.isArray(dataObj.results)) {
+    rawAds = dataObj.results;
+    fromResultsContainer = true;
+  } else if (dataObj && Array.isArray(dataObj.elements)) {
+    rawAds = dataObj.elements;
   } else if (outputObj && Array.isArray(outputObj.ads)) {
     rawAds = outputObj.ads;
   } else if (outputObj && Array.isArray(outputObj.results)) {
@@ -802,7 +1048,7 @@ export function parseTregAdvertiserPayload(
 
   if (rawAds === null) {
     throw new InvalidTregPayloadError(
-      "Treg JSON payload missing expected ads array (`ads`, `data`, `results`, or `output.ads`)."
+      "Treg JSON payload missing expected ads array (`ads`, `data`, `results`, `creatives`, `elements`, or `output.ads`)."
     );
   }
 
@@ -875,7 +1121,14 @@ export function parseTregAdvertiserPayload(
   let allAdIdsStable = true;
   for (const item of rawAds) {
     const ad = item as Record<string, unknown>;
-    const rawId = ad.ad_archive_id ?? ad.id ?? ad.adArchiveID;
+    const rawId =
+      ad.ad_archive_id ??
+      ad.creative_id ??
+      ad.creativeId ??
+      ad.ad_id ??
+      ad.adId ??
+      ad.id ??
+      ad.adArchiveID;
     const stableId =
       typeof rawId === "string" || typeof rawId === "number"
         ? String(rawId).trim()
@@ -924,27 +1177,51 @@ export function parseTregAdvertiserPayload(
     ) as Record<string, unknown>;
 
     const adArchiveId =
-      String(ad.ad_archive_id || ad.id || ad.adArchiveID || "").trim() || null;
+      String(
+        ad.ad_archive_id ||
+          ad.creative_id ||
+          ad.creativeId ||
+          ad.ad_id ||
+          ad.adId ||
+          ad.id ||
+          ad.adArchiveID ||
+          ""
+      ).trim() || null;
 
     const rawSnapshotUrl = String(
-      ad.ad_snapshot_url || ad.snapshot_url || ad.url || ""
+      ad.ad_snapshot_url ||
+        ad.snapshot_url ||
+        ad.ad_library_url ||
+        ad.adLibraryUrl ||
+        ad.adUrl ||
+        ad.url ||
+        ""
     );
     let snapshotUrl = sanitizeHttpUrl(rawSnapshotUrl);
-    if (!snapshotUrl && explicitSnapshot && adArchiveId) {
+    if (!snapshotUrl && explicitSnapshot && adArchiveId && channel === "meta") {
       snapshotUrl = `https://www.facebook.com/ads/library/?id=${encodeURIComponent(adArchiveId)}`;
     }
 
     const headlineText = pickCleanText([
       ad.headline,
+      ad.title,
       snapshot.title,
       snapshot.headline,
       firstCard?.title,
       firstCreative.title,
-      ad.title,
+      ad.advertiser_name,
+      ad.advertiserName,
     ]);
 
     const bodyText = pickCleanText([
       typeof ad.body === "string" ? ad.body : null,
+      typeof ad.description === "string" ? ad.description : null,
+      typeof ad.caption === "string" ? ad.caption : null,
+      typeof ad.ad_text === "string" ? ad.ad_text : null,
+      typeof ad.commentary === "string" ? ad.commentary : null,
+      typeof ad.adCopy === "string" ? ad.adCopy : null,
+      typeof ad.ad_copy === "string" ? ad.ad_copy : null,
+      typeof ad.text === "string" ? ad.text : null,
       typeof bodyObj.text === "string" ? bodyObj.text : null,
       typeof firstCard?.body === "string" ? firstCard.body : null,
       typeof firstCreative.body === "string" ? firstCreative.body : null,
@@ -953,6 +1230,10 @@ export function parseTregAdvertiserPayload(
 
     const ctaText = pickCleanText([
       ad.cta_text,
+      ad.ctaText,
+      ad.cta,
+      ad.call_to_action,
+      ad.callToAction,
       snapshot.cta_text,
       firstCard?.cta_text,
       firstCreative.cta_text,
@@ -965,7 +1246,7 @@ export function parseTregAdvertiserPayload(
         : Array.isArray(ad.platforms)
           ? ad.platforms
           : [];
-    const platforms = [
+    let platforms = [
       ...new Set(
         rawPlatforms
           .map((p) => String(p || "").trim().toLowerCase())
@@ -974,27 +1255,48 @@ export function parseTregAdvertiserPayload(
     ];
 
     let startDate: string | null = null;
-    if (typeof ad.started_at === "string" && ad.started_at.trim()) {
-      startDate = ad.started_at.trim();
-    } else if (typeof ad.start_date_string === "string" && ad.start_date_string.trim()) {
-      startDate = ad.start_date_string.trim();
-    } else if (typeof ad.start_date === "string" && ad.start_date.trim()) {
-      startDate = ad.start_date.trim();
-    } else if (typeof ad.start_date === "number" && Number.isFinite(ad.start_date) && ad.start_date > 0) {
-      startDate = new Date(ad.start_date * 1000).toISOString();
-    } else if (
-      typeof ad.ad_delivery_start_time === "string" &&
-      ad.ad_delivery_start_time.trim()
-    ) {
-      startDate = ad.ad_delivery_start_time.trim();
+    const rawStartCandidates: unknown[] = [
+      ad.started_at,
+      ad.startedAt,
+      ad.start_date_string,
+      ad.start_date,
+      ad.startDate,
+      ad.first_shown,
+      ad.firstShown,
+      ad.first_shown_date,
+      ad.firstImpressionAt,
+      ad.create_time,
+      ad.ad_delivery_start_time,
+    ];
+    for (const candidate of rawStartCandidates) {
+      if (typeof candidate === "string" && candidate.trim()) {
+        startDate = candidate.trim();
+        break;
+      }
+      if (typeof candidate === "number" && Number.isFinite(candidate) && candidate > 0) {
+        const ms = candidate > 1e12 ? candidate : candidate * 1000;
+        startDate = new Date(ms).toISOString();
+        break;
+      }
     }
 
     const media = extractMediaFromAdSnapshot(explicitSnapshot);
-    const displayFormat =
+    const rawFormatCandidate =
       media.displayFormat ||
       (typeof ad.display_format === "string" && ad.display_format.trim()
-        ? ad.display_format.trim().slice(0, 40)
-        : null);
+        ? ad.display_format.trim()
+        : typeof ad.format === "string" && ad.format.trim()
+          ? ad.format.trim()
+          : typeof ad.ad_type === "string" && ad.ad_type.trim()
+            ? ad.ad_type.trim()
+            : typeof ad.adType === "string" && ad.adType.trim()
+              ? ad.adType.trim()
+              : typeof ad.media_type === "string" && ad.media_type.trim()
+                ? ad.media_type.trim()
+                : null);
+    const displayFormat = rawFormatCandidate
+      ? rawFormatCandidate.slice(0, 40)
+      : null;
 
     const collationId =
       (typeof ad.collation_id === "string" || typeof ad.collation_id === "number") &&
@@ -1017,18 +1319,118 @@ export function parseTregAdvertiserPayload(
             ? snapshot.link_url
             : typeof ad.landing_url === "string"
               ? ad.landing_url
-              : typeof ad.link_url === "string"
-                ? ad.link_url
-                : null
+              : typeof ad.landingUrl === "string"
+                ? ad.landingUrl
+                : typeof ad.landing_page_url === "string"
+                  ? ad.landing_page_url
+                  : typeof ad.destination_url === "string"
+                    ? ad.destination_url
+                    : typeof ad.destinationUrl === "string"
+                      ? ad.destinationUrl
+                      : typeof ad.click_url === "string"
+                        ? ad.click_url
+                        : typeof ad.clickUrl === "string"
+                          ? ad.clickUrl
+                          : typeof ad.link_url === "string"
+                            ? ad.link_url
+                            : null
       );
 
     const isEuDsaEligible =
       typeof ad.is_aaa_eligible === "boolean" ? ad.is_aaa_eligible : null;
 
+    const rawEuReach =
+      ad.eu_total_reach ?? ad.eu_reach ?? ad.euReach ?? null;
+    const euTotalReach =
+      typeof rawEuReach === "number" &&
+      Number.isFinite(rawEuReach) &&
+      rawEuReach >= 0
+        ? Math.round(rawEuReach)
+        : null;
+
     const includeImpressionRank =
       options.sortedByImpressions === true ||
       (options.sortedByImpressions !== false &&
         (isScrapeCreatorsEndpoint || (fromResultsContainer && explicitSnapshot !== null)));
+
+    const videoPreviewUrl =
+      media.videoPreviewUrl ||
+      sanitizeHttpUrl(
+        typeof ad.video_preview_image_url === "string"
+          ? ad.video_preview_image_url
+          : typeof ad.cover_image === "string"
+            ? ad.cover_image
+            : typeof ad.coverImage === "string"
+              ? ad.coverImage
+              : typeof ad.poster_url === "string"
+                ? ad.poster_url
+                : typeof ad.thumbnail_url === "string"
+                  ? ad.thumbnail_url
+                  : typeof ad.thumbnailUrl === "string"
+                    ? ad.thumbnailUrl
+                    : null
+      );
+
+    const videoHdUrl =
+      media.videoHdUrl ||
+      sanitizeHttpUrl(
+        typeof ad.video_hd_url === "string"
+          ? ad.video_hd_url
+          : typeof ad.videoHdUrl === "string"
+            ? ad.videoHdUrl
+            : null
+      );
+    const videoSdUrl =
+      media.videoSdUrl ||
+      sanitizeHttpUrl(
+        typeof ad.video_sd_url === "string"
+          ? ad.video_sd_url
+          : typeof ad.videoSdUrl === "string"
+            ? ad.videoSdUrl
+            : null
+      );
+    const videoUrl =
+      media.videoUrl ||
+      sanitizeHttpUrl(
+        typeof ad.video_url === "string"
+          ? ad.video_url
+          : typeof ad.videoUrl === "string"
+            ? ad.videoUrl
+            : typeof ad.youtube_url === "string"
+              ? ad.youtube_url
+              : typeof ad.youtubeUrl === "string"
+                ? ad.youtubeUrl
+                : null
+      );
+    const videoHeight =
+      media.videoHeight ??
+      (typeof ad.video_height === "number" && Number.isFinite(ad.video_height) && ad.video_height > 0
+        ? Math.round(ad.video_height)
+        : typeof ad.height === "number" && Number.isFinite(ad.height) && ad.height > 0
+          ? Math.round(ad.height)
+          : null);
+
+    const mergedImages = new Set<string>(media.imageUrls);
+    for (const url of extractSanitizedAdImageUrls(ad, explicitSnapshot ? {} : snapshot, creativesArr)) {
+      if (mergedImages.size >= 8) break;
+      if (videoPreviewUrl && url === videoPreviewUrl) continue;
+      mergedImages.add(url);
+    }
+    const imageUrls = [...mergedImages];
+    const hasVideo =
+      detectAdHasVideo(ad, snapshot, creativesArr) ||
+      Boolean(videoHdUrl || videoSdUrl || videoUrl) ||
+      displayFormat?.toUpperCase() === "VIDEO";
+
+    if (platforms.length === 0) {
+      if (channel === "google_youtube") {
+        platforms = hasVideo ? ["youtube"] : ["google"];
+      } else if (channel === "tiktok") {
+        platforms = ["tiktok"];
+      } else if (channel === "linkedin") {
+        platforms = ["linkedin"];
+      }
+    }
 
     const entry: PaidAdSampleItem = {
       adArchiveId,
@@ -1040,34 +1442,34 @@ export function parseTregAdvertiserPayload(
       snapshotUrl,
     };
 
-    const mergedImages = new Set<string>(media.imageUrls);
-    for (const url of extractSanitizedAdImageUrls(ad, explicitSnapshot ? {} : snapshot, creativesArr)) {
-      if (mergedImages.size >= 8) break;
-      if (media.videoPreviewUrl && url === media.videoPreviewUrl) continue;
-      mergedImages.add(url);
-    }
-    const imageUrls = [...mergedImages];
-    const hasVideo =
-      detectAdHasVideo(ad, snapshot, creativesArr) ||
-      displayFormat?.toUpperCase() === "VIDEO";
-
     if (displayFormat) entry.displayFormat = displayFormat;
     if (collationId) entry.collationId = collationId;
     if (collationCount !== null) entry.collationCount = collationCount;
     entry.imageUrls = imageUrls;
-    if (media.videoPreviewUrl) entry.videoPreviewUrl = media.videoPreviewUrl;
+    if (videoPreviewUrl) entry.videoPreviewUrl = videoPreviewUrl;
+    if (videoHdUrl) entry.videoHdUrl = videoHdUrl;
+    if (videoSdUrl) entry.videoSdUrl = videoSdUrl;
+    if (videoUrl) entry.videoUrl = videoUrl;
+    if (videoHeight !== null) entry.videoHeight = videoHeight;
     if (landingUrl) entry.landingUrl = landingUrl;
     if (hasVideo) entry.hasVideo = true;
     if (includeImpressionRank) entry.impressionRank = idx + 1;
     if (isEuDsaEligible !== null) entry.isEuDsaEligible = isEuDsaEligible;
+    if (euTotalReach !== null) entry.euTotalReach = euTotalReach;
+    if (channel !== "meta") {
+      entry.channel = channel;
+      if (target.country) entry.country = target.country;
+    }
 
     return entry;
   });
 
   const value: PaidAdsValue = {
     mode: "advertiser_snapshot",
+    channel,
     country: target.country,
     metaPageId: target.metaPageId,
+    targetIdentifier: target.metaPageId,
     activeAdCount: reportedTotal,
     adsReturned: rawAds.length,
     truncated: hasMore,
@@ -1162,6 +1564,7 @@ export async function executeTregMetaAdsEnrichment(
   const db = deps.db || getDb();
   const endpoint = params.endpoint || ALLOWLISTED_TREG_ENDPOINT;
   assertAllowlistedTregEndpoint(endpoint);
+  const endpointMeta = getTregEndpointMeta(endpoint);
 
   // Fails closed if Vault master key is missing/invalid
   const secret = await readDecryptedConnectorSecret(TREG_SECRET_KEY, deps);
@@ -1293,12 +1696,15 @@ export async function executeTregMetaAdsEnrichment(
       );
     }
 
-    // 3. Pre-check cross-worker SQLite reservation before consuming approval token
+    // 3. Pre-check cross-worker SQLite reservation AND fresh cache state before consuming approval token
     const sqlite = getSqliteFromAppDb(db);
     if (sqlite && currentUncachedKeys.length > 0) {
       const nowIsoCheck = new Date().toISOString();
       const checkStmt = sqlite.prepare(
         `SELECT status, expires_at FROM paid_operations WHERE operation_key = ?`
+      );
+      const cacheCheckStmt = sqlite.prepare(
+        `SELECT 1 AS hit FROM collector_cache WHERE cache_key = ? AND expires_at > ? LIMIT 1`
       );
       for (const opKey of currentUncachedKeys) {
         const row = checkStmt.get(opKey) as { status: string; expires_at: string } | undefined;
@@ -1306,6 +1712,14 @@ export async function executeTregMetaAdsEnrichment(
           throw new TregPolicyError(
             "DUPLICATE_IN_FLIGHT",
             "A paid Treg request for one of the selected targets is already in flight in another worker. Refusing duplicate charge.",
+            409
+          );
+        }
+        const cacheHit = cacheCheckStmt.get(opKey, nowIsoCheck) as { hit: number } | undefined;
+        if (cacheHit) {
+          throw new TregPolicyError(
+            "PRICE_CHANGED",
+            "Target cache was populated by a concurrent execution after this quote was created. Refusing duplicate charge; please re-quote.",
             409
           );
         }
@@ -1409,14 +1823,11 @@ export async function executeTregMetaAdsEnrichment(
     const perBrandResults: TregExecuteResult["results"] = [];
     let completed = 0;
 
-    try {
-      // 6. Execute each deduplicated normalized (endpoint, metaPageId, country) operation once!
-      for (const op of operations) {
-        const cachedRow = opCacheMap.get(op.operationKey) || null;
-        const metaLink: ObservationLink = {
-          label: `Meta Ad Library (Page ${op.metaPageId})`,
-          url: `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=${encodeURIComponent(op.country)}&view_all_page_id=${encodeURIComponent(op.metaPageId)}`,
-        };
+  try {
+    // 6. Execute each deduplicated normalized (endpoint, targetIdentifier, country) operation once!
+    for (const op of operations) {
+      const cachedRow = opCacheMap.get(op.operationKey) || null;
+      const metaLink: ObservationLink = buildChannelDeepLink(endpoint, op);
 
         if (cachedRow) {
           let cachedValue: PaidAdsValue;
@@ -1441,7 +1852,7 @@ export async function executeTregMetaAdsEnrichment(
                 runId,
                 brandId: target.brandId,
                 capability: "paid_ads",
-                provider: "treg_meta_ads",
+                provider: endpointMeta.provider,
                 endpoint,
                 schemaVersion: "1.0.0",
                 status: "error",
@@ -1501,7 +1912,7 @@ export async function executeTregMetaAdsEnrichment(
               runId,
               brandId: target.brandId,
               capability: "paid_ads",
-              provider: "treg_meta_ads",
+              provider: endpointMeta.provider,
               endpoint,
               schemaVersion: "1.0.0",
               status: "ok",
@@ -1558,8 +1969,9 @@ export async function executeTregMetaAdsEnrichment(
           op.operationKey
         );
 
-        // 6b. Acquire cross-worker SQLite `paid_operations` reservation BEFORE dispatch
-        acquirePaidOperationReservation({
+        // 6b. Acquire cross-worker SQLite `paid_operations` reservation BEFORE dispatch,
+        //     rechecking live `collector_cache` atomically so concurrent cache population skips dispatch.
+        const reservation = acquirePaidOperationReservation({
           db,
           operationKey: op.operationKey,
           endpoint,
@@ -1569,6 +1981,80 @@ export async function executeTregMetaAdsEnrichment(
           approvalTokenId: params.approvalTokenId,
           idempotencyKey,
         });
+
+        if (reservation.status === "cached") {
+          const freshCachedRow = reservation.cachedRow;
+          const cachedValue = safeJsonParse<PaidAdsValue>(
+            freshCachedRow.payloadJson,
+            {
+              mode: "advertiser_snapshot",
+              channel: endpointMeta.channel,
+              country: op.country,
+              metaPageId: op.metaPageId,
+              targetIdentifier: op.targetIdentifier,
+              activeAdCount: null,
+              adsReturned: 0,
+              truncated: false,
+            }
+          );
+          for (const target of op.brands) {
+            await db.insert(observations).values({
+              id: crypto.randomUUID(),
+              runId,
+              brandId: target.brandId,
+              capability: "paid_ads",
+              provider: endpointMeta.provider,
+              endpoint,
+              schemaVersion: "1.0.0",
+              status: "ok",
+              latencyMs: 0,
+              cached: true,
+              costUsd: 0,
+              evidenceJson: JSON.stringify({
+                sourceUrl: `${TREG_ALLOWED_ORIGIN}/call/${endpoint}`,
+                capturedAt: freshCachedRow.fetchedAt,
+                cacheKey: op.operationKey,
+                cacheExpiresAt: freshCachedRow.expiresAt,
+                costSource: "cache",
+                notes: [
+                  "Served from live SQLite cache populated concurrently before dispatch ($0.00; zero duplicate provider call).",
+                ],
+              }),
+              typedValueJson: JSON.stringify({
+                ...cachedValue,
+                costStatus: "free",
+                costSource: "cache",
+              }),
+              warningsJson: JSON.stringify(
+                cachedValue.truncated
+                  ? [
+                      "Single-page Ad Library snapshot is truncated (additional pages exist); removals cannot be inferred.",
+                    ]
+                  : []
+              ),
+              linksJson: JSON.stringify([metaLink]),
+              errorJson: null,
+              fetchedAt: new Date().toISOString(),
+            });
+
+            perBrandResults.push({
+              brandId: target.brandId,
+              brandName: target.brandName,
+              status: "ok",
+              cached: true,
+              costUsd: 0,
+              costStatus: "free",
+              costSource: "cache",
+              activeAdCount: cachedValue.activeAdCount ?? null,
+              adsReturned: cachedValue.adsReturned ?? 0,
+              truncated: Boolean(cachedValue.truncated),
+              error: null,
+            });
+            completed++;
+          }
+          continue;
+        }
+
         activeReservedOpKeys.push(op.operationKey);
 
         // 6c. Persist paid dispatch state BEFORE sending the external Treg call (B8)
@@ -1590,19 +2076,7 @@ export async function executeTregMetaAdsEnrichment(
 
         // 6d. Strictly GET query params (no body), X-Treg-Token ONLY,
         //     maxRedirects: 0, strict https://treg.to origin, ZERO auto-retry
-        const callParams =
-          endpoint === SCRAPECREATORS_TREG_ENDPOINT
-            ? new URLSearchParams({
-                pageId: op.metaPageId,
-                country: op.country,
-                status: "ACTIVE",
-                sort_by: "total_impressions",
-              })
-            : new URLSearchParams({
-                page_id: op.metaPageId,
-                country: op.country,
-              });
-        const callUrl = `${TREG_ALLOWED_ORIGIN}/call/${endpoint}?${callParams.toString()}`;
+        const callUrl = buildTregCallUrl(endpoint, op);
         assertTregOriginUrl(callUrl);
 
         const res = await safeFetch(callUrl, {
@@ -1639,7 +2113,7 @@ export async function executeTregMetaAdsEnrichment(
               runId,
               brandId: target.brandId,
               capability: "paid_ads",
-              provider: "treg_meta_ads",
+              provider: endpointMeta.provider,
               endpoint,
               schemaVersion: "1.0.0",
               status: "error",
@@ -1709,7 +2183,7 @@ export async function executeTregMetaAdsEnrichment(
               runId,
               brandId: target.brandId,
               capability: "paid_ads",
-              provider: "treg_meta_ads",
+              provider: endpointMeta.provider,
               endpoint,
               schemaVersion: "1.0.0",
               status: "error",
@@ -1783,11 +2257,18 @@ export async function executeTregMetaAdsEnrichment(
             totalActualCost += billedUsd;
           }
 
+          const nextPaidOpStatus: "completed" | "uncertain" | "failed_not_charged" =
+            callCostStatus === "confirmed"
+              ? "completed"
+              : callCostStatus === "uncertain"
+                ? "uncertain"
+                : "failed_not_charged";
+
           await updatePaidOperationStatus(
             db,
             op.operationKey,
             runId,
-            callCostStatus === "uncertain" ? "uncertain" : "failed_not_charged"
+            nextPaidOpStatus
           );
 
           // Do NOT store raw provider error bodies by default (prevents secret echo leakage)
@@ -1818,7 +2299,7 @@ export async function executeTregMetaAdsEnrichment(
               runId,
               brandId: target.brandId,
               capability: "paid_ads",
-              provider: "treg_meta_ads",
+              provider: endpointMeta.provider,
               endpoint,
               schemaVersion: "1.0.0",
               status: res.status === 429 ? "blocked" : "error",
@@ -1903,7 +2384,7 @@ export async function executeTregMetaAdsEnrichment(
               runId,
               brandId: target.brandId,
               capability: "paid_ads",
-              provider: "treg_meta_ads",
+              provider: endpointMeta.provider,
               endpoint,
               schemaVersion: "1.0.0",
               status: "error",
@@ -1993,7 +2474,7 @@ export async function executeTregMetaAdsEnrichment(
               runId,
               brandId: target.brandId,
               capability: "paid_ads",
-              provider: "treg_meta_ads",
+              provider: endpointMeta.provider,
               endpoint,
               schemaVersion: "1.0.0",
               status: "error",
@@ -2055,7 +2536,7 @@ export async function executeTregMetaAdsEnrichment(
           .values({
             cacheKey: op.operationKey,
             capability: "paid_ads",
-            provider: "treg_meta_ads",
+            provider: endpointMeta.provider,
             domain: op.brands[0].domain,
             payloadJson: JSON.stringify(paidValue),
             fetchedAt,
@@ -2098,7 +2579,7 @@ export async function executeTregMetaAdsEnrichment(
             runId,
             brandId: target.brandId,
             capability: "paid_ads",
-            provider: "treg_meta_ads",
+            provider: endpointMeta.provider,
             endpoint,
             schemaVersion: "1.0.0",
             status: "ok",
@@ -2173,6 +2654,7 @@ export async function executeTregMetaAdsEnrichment(
           runId,
           projectId: project.id,
           endpoint,
+          channel: endpointMeta.channel,
           quotedCostUsd: token.quotedTotalUsd,
           actualCostUsd: finalActualCost,
           costStatus: finalCostStatus,
@@ -2247,3 +2729,6 @@ export async function executeTregMetaAdsEnrichment(
     inFlightByApprovalToken.delete(params.approvalTokenId);
   }
 }
+
+export const quoteTregAdsEnrichment = quoteTregMetaAdsEnrichment;
+export const executeTregAdsEnrichment = executeTregMetaAdsEnrichment;

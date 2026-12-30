@@ -162,11 +162,23 @@ export interface SecurityIncidentListFilters {
  * Platform-Agnostic Agent Hub Contracts
  * ========================================================================= */
 
+import type {
+  CampaignChannel,
+  CampaignFormat,
+  CampaignProvenance,
+  CampaignSourceType,
+  CampaignTargetSegment,
+  CampaignTheme,
+} from "./campaign-taxonomy";
+
 export const AGENT_DRAFT_TARGETS = [
   "external_comms",
   "security_incidents",
   "offer",
   "branding",
+  "brand_activation",
+  "tarif",
+  "client_pool",
 ] as const;
 
 export type AgentDraftTarget = (typeof AGENT_DRAFT_TARGETS)[number];
@@ -209,7 +221,14 @@ export interface AgentCampaignSummaryItem {
   startDate: string | null;
   endDate: string | null;
   estimatedReach: string | null;
-  sourceType: "manual" | "treg_meta_ads" | "hybrid";
+  sourceType: CampaignSourceType;
+  channel: CampaignChannel;
+  country: string;
+  format: CampaignFormat;
+  theme: CampaignTheme;
+  targetSegment: CampaignTargetSegment;
+  provenance: CampaignProvenance;
+  confidenceScore: number | null;
   adCount: number;
   lockedFields: string[];
   linkedOffers: Array<{ id: string; title: string; status: string }>;

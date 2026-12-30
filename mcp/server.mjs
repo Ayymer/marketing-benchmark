@@ -44,7 +44,7 @@ export const MCP_TOOLS = [
   {
     name: "get_brand_context",
     description:
-      "Fetch a read-only structured evidence bundle for a brand across Branding (including snapshotFingerprint and evidenceIndex), Offers, Campaigns summary, External Comms, and Security/Incidents. Strictly zero secrets.",
+      "Fetch a read-only structured evidence bundle for a brand across Branding (including snapshotFingerprint and evidenceIndex), Offers, Multi-Channel Campaigns summary, External Comms, Security/Incidents, Tarifs, and Client Pool. Strictly zero secrets.",
     inputSchema: {
       type: "object",
       properties: {
@@ -109,7 +109,7 @@ export const MCP_TOOLS = [
   {
     name: "submit_cited_draft",
     description:
-      "Submit a cited reviewable draft for a brand targeting external_comms, security_incidents, offer, or branding. Mandatory citations are enforced and human-locked items/fields can never be overwritten.",
+      "Submit a cited reviewable draft for a brand targeting external_comms, security_incidents, offer, branding, brand_activation, tarif, or client_pool. Mandatory citations are enforced and human-locked items/fields can never be overwritten.",
     inputSchema: {
       type: "object",
       properties: {
@@ -123,7 +123,15 @@ export const MCP_TOOLS = [
         },
         target: {
           type: "string",
-          enum: ["external_comms", "security_incidents", "offer", "branding"],
+          enum: [
+            "external_comms",
+            "security_incidents",
+            "offer",
+            "branding",
+            "brand_activation",
+            "tarif",
+            "client_pool",
+          ],
           description: "Workspace domain to create or update a draft in.",
         },
         sourceAgent: {
@@ -140,10 +148,20 @@ export const MCP_TOOLS = [
           description:
             "Optional existing draft offer ID for updating unlocked fields.",
         },
+        campaignId: {
+          type: "string",
+          description:
+            "Optional existing unlocked draft campaign ID for updating a brand_activation draft.",
+        },
+        scheduleId: {
+          type: "string",
+          description:
+            "Optional existing fee schedule ID for updating an unlocked tarif draft.",
+        },
         payload: {
           type: "object",
           description:
-            "Target-specific draft fields (e.g. title/category/summary/sentiment for external_comms; title/category/severity/summary for security_incidents; title/priceSummary/conditions for offer; baseSnapshotFingerprint/proposedProfile for branding).",
+            "Target-specific draft fields (e.g. title/category/summary/sentiment for external_comms; title/category/severity/summary for security_incidents; title/priceSummary/conditions for offer; baseSnapshotFingerprint/proposedProfile for branding; name/channel/confidenceScore/keyMessage for brand_activation; offerName/CCSF fees/frontDoorHook/baseSnapshotFingerprint for tarif; confidence/personaMix/segmentSignals/baseSnapshotFingerprint for client_pool).",
         },
         citations: {
           type: "array",
@@ -366,12 +384,18 @@ export function createMcpHandler(options = {}) {
       const brandId = requireNonEmptyString(args, "brandId");
       const target = requireNonEmptyString(args, "target");
       if (
-        !["external_comms", "security_incidents", "offer", "branding"].includes(
-          target
-        )
+        ![
+          "external_comms",
+          "security_incidents",
+          "offer",
+          "branding",
+          "brand_activation",
+          "tarif",
+          "client_pool",
+        ].includes(target)
       ) {
         const err = new Error(
-          'Argument "target" must be one of: external_comms, security_incidents, offer, branding.'
+          'Argument "target" must be one of: external_comms, security_incidents, offer, branding, brand_activation, tarif, client_pool.'
         );
         err.jsonRpcCode = -32602;
         throw err;
@@ -396,6 +420,12 @@ export function createMcpHandler(options = {}) {
           : {}),
         ...(typeof args.offerId === "string" && args.offerId.trim()
           ? { offerId: args.offerId.trim() }
+          : {}),
+        ...(typeof args.campaignId === "string" && args.campaignId.trim()
+          ? { campaignId: args.campaignId.trim() }
+          : {}),
+        ...(typeof args.scheduleId === "string" && args.scheduleId.trim()
+          ? { scheduleId: args.scheduleId.trim() }
           : {}),
         payload: args.payload,
         citations: Array.isArray(args.citations) ? args.citations : [],

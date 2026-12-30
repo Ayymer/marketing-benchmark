@@ -19,6 +19,9 @@ const overridesSchema = z.object({
   appleAppId: z.string().max(32).nullable().optional(),
   googlePlayId: z.string().max(120).nullable().optional(),
   metaPageId: z.string().max(1000).nullable().optional(),
+  googleAdvertiserDomain: z.string().max(255).nullable().optional(),
+  tiktokAdvertiserQuery: z.string().max(160).nullable().optional(),
+  linkedinAdvertiserName: z.string().max(160).nullable().optional(),
   adTopicFilter: adTopicFilterSchema,
 });
 

@@ -76,6 +76,7 @@ export interface SafeFetchOptions {
   maxBytes?: number;
   maxRedirects?: number;
   allowedOrigins?: string[];
+  allowBinary?: boolean;
   fetchImpl?: typeof fetch;
   dnsLookup?: DnsLookupFn;
   transport?: PinnedRequestTransport;
@@ -92,6 +93,7 @@ export interface SafeFetchResult {
   byteLength: number;
   truncated: boolean;
   text: string;
+  buffer?: Buffer;
   isBinary: boolean;
   wafSignals: string[];
   latencyMs: number;
@@ -135,6 +137,7 @@ interface RawHopResponse {
   byteLength: number;
   truncated: boolean;
   text: string;
+  buffer?: Buffer;
   isBinary: boolean;
 }
 
@@ -153,6 +156,7 @@ export function executePinnedNodeRequest(params: {
   body?: string;
   timeoutMs: number;
   maxBytes: number;
+  allowBinary?: boolean;
   transport?: PinnedRequestTransport;
 }): Promise<RawHopResponse> {
   const {
@@ -164,6 +168,7 @@ export function executePinnedNodeRequest(params: {
     body,
     timeoutMs,
     maxBytes,
+    allowBinary = false,
     transport,
   } = params;
 
@@ -214,8 +219,13 @@ export function executePinnedNodeRequest(params: {
         headersObj[k.toLowerCase()] = Array.isArray(v) ? v.join(", ") : String(v);
       }
 
-      // Immediately skip body on redirects or HEAD
-      if (REDIRECT_STATUSES.has(status) || method.toUpperCase() === "HEAD") {
+      // Immediately skip body on redirects, 204/304, or HEAD
+      if (
+        REDIRECT_STATUSES.has(status) ||
+        status === 204 ||
+        status === 304 ||
+        method.toUpperCase() === "HEAD"
+      ) {
         res.resume();
         res.destroy();
         finish(() =>
@@ -233,7 +243,7 @@ export function executePinnedNodeRequest(params: {
 
       const contentType = headersObj["content-type"] || "";
       const isBinaryByHeader = BINARY_CONTENT_TYPE_RE.test(contentType);
-      if (isBinaryByHeader) {
+      if (isBinaryByHeader && !allowBinary) {
         res.resume();
         res.destroy();
         finish(() =>
@@ -249,56 +259,79 @@ export function executePinnedNodeRequest(params: {
         return;
       }
 
-      // Handle compressed encodings while enforcing hard byte limits on BOTH compressed & decoded streams
+      // Handle compressed encodings while enforcing independent hard byte limits
+      // on BOTH compressed wire bytes AND decoded bytes (prevents zip-bomb bypasses).
       const encoding = (headersObj["content-encoding"] || "").toLowerCase().trim();
       let stream: NodeJS.ReadableStream = res;
       let decompressor: zlib.Gunzip | zlib.Inflate | zlib.BrotliDecompress | null = null;
+      const zlibOpts = {
+        chunkSize: 16 * 1024,
+        maxOutputLength: maxBytes + 1,
+      };
       if (encoding === "gzip" || encoding === "x-gzip") {
-        decompressor = zlib.createGunzip();
+        decompressor = zlib.createGunzip(zlibOpts);
       } else if (encoding === "deflate") {
-        decompressor = zlib.createInflate();
+        decompressor = zlib.createInflate(zlibOpts);
       } else if (encoding === "br") {
-        decompressor = zlib.createBrotliDecompress();
-      }
-
-      if (decompressor) {
-        res.pipe(decompressor);
-        stream = decompressor;
+        decompressor = zlib.createBrotliDecompress(zlibOpts);
       }
 
       const chunks: Buffer[] = [];
+      let wireBytes = 0;
       let totalBytes = 0;
       let truncated = false;
 
       const stopAndResolve = () => {
         const combined = Buffer.concat(chunks);
-        const binaryDetected = bufferLooksBinary(combined);
+        const binaryDetected = isBinaryByHeader || bufferLooksBinary(combined);
         finish(() =>
           resolve({
             status,
             headers: headersObj,
-            byteLength: totalBytes,
+            byteLength: Math.max(totalBytes, wireBytes),
             truncated,
             text: binaryDetected ? "" : combined.toString("utf8"),
+            ...(allowBinary ? { buffer: combined } : {}),
             isBinary: binaryDetected,
           })
         );
       };
 
+      const abortForLimit = () => {
+        truncated = true;
+        res.destroy();
+        if (decompressor) decompressor.destroy();
+        req.destroy();
+        stopAndResolve();
+      };
+
+      if (decompressor) {
+        // Track compressed wire bytes independently before feeding the decompressor
+        res.on("data", (wireChunk: Buffer | string) => {
+          if (settled || truncated) return;
+          const buf = Buffer.isBuffer(wireChunk) ? wireChunk : Buffer.from(wireChunk);
+          wireBytes += buf.length;
+          if (wireBytes > maxBytes) {
+            abortForLimit();
+          }
+        });
+        res.pipe(decompressor);
+        stream = decompressor;
+      }
+
       stream.on("data", (chunk: Buffer | string) => {
-        if (settled) return;
+        if (settled || truncated) return;
         const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         totalBytes += buf.length;
+        if (!decompressor) {
+          wireBytes = totalBytes;
+        }
         if (totalBytes > maxBytes) {
           const remaining = maxBytes - (totalBytes - buf.length);
           if (remaining > 0) {
             chunks.push(buf.subarray(0, remaining));
           }
-          truncated = true;
-          res.destroy();
-          if (decompressor) decompressor.destroy();
-          req.destroy();
-          stopAndResolve();
+          abortForLimit();
           return;
         }
         chunks.push(buf);
@@ -308,8 +341,9 @@ export function executePinnedNodeRequest(params: {
         stopAndResolve();
       });
 
-      const handleStreamErr = (err: Error) => {
-        if (truncated) {
+      const handleStreamErr = (err: Error & { code?: string }) => {
+        if (truncated || err.code === "ERR_BUFFER_TOO_LARGE" || /exceeded/i.test(err.message)) {
+          truncated = true;
           stopAndResolve();
           return;
         }
@@ -340,10 +374,30 @@ export function executePinnedNodeRequest(params: {
 
 async function readWebResponseWithLimit(
   res: Response,
-  maxBytes: number
-): Promise<{ text: string; byteLength: number; truncated: boolean; isBinary: boolean }> {
+  maxBytes: number,
+  allowBinary = false
+): Promise<{
+  text: string;
+  buffer?: Buffer;
+  byteLength: number;
+  truncated: boolean;
+  isBinary: boolean;
+}> {
+  if (res.status === 204 || res.status === 304) {
+    if (res.body && typeof res.body.cancel === "function") {
+      await res.body.cancel().catch(() => {});
+    }
+    return {
+      text: "",
+      byteLength: 0,
+      truncated: false,
+      isBinary: false,
+    };
+  }
+
   const contentType = res.headers.get("content-type") || "";
-  if (BINARY_CONTENT_TYPE_RE.test(contentType)) {
+  const isBinaryByHeader = BINARY_CONTENT_TYPE_RE.test(contentType);
+  if (isBinaryByHeader && !allowBinary) {
     if (res.body && typeof res.body.cancel === "function") {
       await res.body.cancel().catch(() => {});
     }
@@ -382,10 +436,13 @@ async function readWebResponseWithLimit(
       reader.releaseLock();
     }
 
-    const combined = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
-    const isBinary = bufferLooksBinary(combined);
+    const combined = Buffer.concat(
+      chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))
+    );
+    const isBinary = isBinaryByHeader || bufferLooksBinary(combined);
     return {
       text: isBinary ? "" : combined.toString("utf8"),
+      ...(allowBinary ? { buffer: combined } : {}),
       byteLength: totalBytes,
       truncated,
       isBinary,
@@ -395,9 +452,10 @@ async function readWebResponseWithLimit(
   const rawBuf = Buffer.from(await res.arrayBuffer());
   const truncated = rawBuf.length > maxBytes;
   const capped = truncated ? rawBuf.subarray(0, maxBytes) : rawBuf;
-  const isBinary = bufferLooksBinary(capped);
+  const isBinary = isBinaryByHeader || bufferLooksBinary(capped);
   return {
     text: isBinary ? "" : capped.toString("utf8"),
+    ...(allowBinary ? { buffer: capped } : {}),
     byteLength: rawBuf.length,
     truncated,
     isBinary,
@@ -423,6 +481,7 @@ export async function safeFetch(
     maxBytes = 400_000,
     maxRedirects = 3,
     allowedOrigins,
+    allowBinary = false,
     fetchImpl,
     dnsLookup,
     transport,
@@ -462,6 +521,7 @@ export async function safeFetch(
       let byteLength = 0;
       let truncated = false;
       let text = "";
+      let buffer: Buffer | undefined = undefined;
       let isBinary = false;
 
       if (fetchImpl) {
@@ -488,8 +548,9 @@ export async function safeFetch(
             await res.body.cancel().catch(() => {});
           }
         } else {
-          const readResult = await readWebResponseWithLimit(res, maxBytes);
+          const readResult = await readWebResponseWithLimit(res, maxBytes, allowBinary);
           text = readResult.text;
+          buffer = readResult.buffer;
           byteLength = readResult.byteLength;
           truncated = readResult.truncated;
           isBinary = readResult.isBinary;
@@ -504,6 +565,7 @@ export async function safeFetch(
           body: hopBody,
           timeoutMs,
           maxBytes,
+          allowBinary,
           transport,
         });
         status = hopRes.status;
@@ -511,6 +573,7 @@ export async function safeFetch(
         byteLength = hopRes.byteLength;
         truncated = hopRes.truncated;
         text = hopRes.text;
+        buffer = hopRes.buffer;
         isBinary = hopRes.isBinary;
       }
 
@@ -585,6 +648,7 @@ export async function safeFetch(
         byteLength,
         truncated,
         text,
+        ...(buffer !== undefined ? { buffer } : {}),
         isBinary,
         wafSignals,
         latencyMs,

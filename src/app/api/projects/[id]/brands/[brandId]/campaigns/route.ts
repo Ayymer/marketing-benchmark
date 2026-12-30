@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
+  CAMPAIGN_CHANNELS,
+  CAMPAIGN_FORMATS,
+  CAMPAIGN_TARGET_SEGMENTS,
+  CAMPAIGN_THEMES,
   createBrandCampaign,
   groupImportedAdsIntoCampaigns,
   listBrandCampaigns,
@@ -17,11 +21,17 @@ const createCampaignSchema = z.object({
   startDate: z.string().max(40).nullable().optional(),
   endDate: z.string().max(40).nullable().optional(),
   estimatedReach: z.string().max(80).nullable().optional(),
+  channel: z.enum(CAMPAIGN_CHANNELS).optional(),
+  country: z.string().trim().min(2).max(3).optional(),
+  format: z.enum(CAMPAIGN_FORMATS).optional(),
+  theme: z.enum(CAMPAIGN_THEMES).optional(),
+  targetSegment: z.enum(CAMPAIGN_TARGET_SEGMENTS).optional(),
   offerIds: z.array(z.string().max(64)).max(50).optional(),
 });
 
 const groupActionSchema = z.object({
   action: z.literal("group_imported_ads"),
+  channel: z.enum(CAMPAIGN_CHANNELS).optional(),
 });
 
 export async function GET(
@@ -46,7 +56,14 @@ export async function POST(
 
     const groupParsed = groupActionSchema.safeParse(body);
     if (groupParsed.success) {
-      const grouped = await groupImportedAdsIntoCampaigns(id, brandId);
+      const grouped = await groupImportedAdsIntoCampaigns(
+        id,
+        brandId,
+        undefined,
+        groupParsed.data.channel
+          ? { channel: groupParsed.data.channel }
+          : undefined
+      );
       if (!grouped) {
         return NextResponse.json({ error: "Brand not found" }, { status: 404 });
       }

@@ -2,6 +2,10 @@ import { safeFetch, type SafeFetchOptions } from "../net/safe-fetch";
 import {
   ALLOWLISTED_TREG_ENDPOINT,
   ALLOWLISTED_TREG_ENDPOINTS,
+  ANYAPI_LINKEDIN_ADS_ENDPOINT,
+  HARVESTAPI_LINKEDIN_ADS_ENDPOINT,
+  SCRAPECREATORS_GOOGLE_ADS_ENDPOINT,
+  SCRAPECREATORS_TIKTOK_ADS_ENDPOINT,
   SCRAPECREATORS_TREG_ENDPOINT,
   type AllowlistedTregEndpoint,
 } from "./endpoints";
@@ -9,6 +13,10 @@ import {
 export {
   ALLOWLISTED_TREG_ENDPOINT,
   ALLOWLISTED_TREG_ENDPOINTS,
+  ANYAPI_LINKEDIN_ADS_ENDPOINT,
+  HARVESTAPI_LINKEDIN_ADS_ENDPOINT,
+  SCRAPECREATORS_GOOGLE_ADS_ENDPOINT,
+  SCRAPECREATORS_TIKTOK_ADS_ENDPOINT,
   SCRAPECREATORS_TREG_ENDPOINT,
   type AllowlistedTregEndpoint,
 };
@@ -18,6 +26,10 @@ export const TREG_CATALOG_URL = `${TREG_ALLOWED_ORIGIN}/catalog/meta-ads/library
 export const TREG_CATALOG_URLS: Record<AllowlistedTregEndpoint, string> = {
   [ALLOWLISTED_TREG_ENDPOINT]: TREG_CATALOG_URL,
   [SCRAPECREATORS_TREG_ENDPOINT]: `${TREG_ALLOWED_ORIGIN}/catalog/scrapecreators/v1-facebook-adlibrary-company-ads`,
+  [SCRAPECREATORS_GOOGLE_ADS_ENDPOINT]: `${TREG_ALLOWED_ORIGIN}/catalog/scrapecreators/v1-google-company-ads`,
+  [SCRAPECREATORS_TIKTOK_ADS_ENDPOINT]: `${TREG_ALLOWED_ORIGIN}/catalog/scrapecreators/v1-tiktok-ad-library-search`,
+  [ANYAPI_LINKEDIN_ADS_ENDPOINT]: `${TREG_ALLOWED_ORIGIN}/catalog/anyapi/linkedin.ads_search`,
+  [HARVESTAPI_LINKEDIN_ADS_ENDPOINT]: `${TREG_ALLOWED_ORIGIN}/catalog/harvestapi/linkedin.ads.search`,
 };
 
 /**
@@ -269,29 +281,47 @@ export async function verifyFreshTregPrice(
     );
   }
 
-  const parsedCatalogPrice = res.ok
-    ? parseFixedPriceFromCatalogPayload(endpoint, res.text, res.contentType)
-    : null;
-
   const verifiedFallbackPrice = VERIFIED_FIXED_TREG_PRICES_USD[endpoint];
-  const unitPriceUsd =
-    parsedCatalogPrice !== null
-      ? parsedCatalogPrice
-      : verifiedFallbackPrice !== undefined
-        ? verifiedFallbackPrice
-        : null;
 
-  if (unitPriceUsd === null) {
+  // Fail closed on non-OK HTTP responses (e.g. 503/500/429/401/403).
+  // Only allow the verified-fixed fallback on HTTP 404 for endpoints explicitly
+  // covered in VERIFIED_FIXED_TREG_PRICES_USD (catalog route missing on treg.to).
+  if (!res.ok) {
+    if (res.status === 404 && verifiedFallbackPrice !== undefined) {
+      const unitPriceMicro = usdToMicro(verifiedFallbackPrice);
+      return {
+        endpoint,
+        unitPriceUsd: microToUsd(unitPriceMicro),
+        unitPriceMicro,
+        pricingModel: "fixed_per_call",
+        sourceUrl: catalogUrl,
+        verifiedAt: new Date().toISOString(),
+      };
+    }
     throw new TregPolicyError(
       "PRICE_UNKNOWN",
-      !res.ok
-        ? `Could not verify live Treg catalog price (HTTP ${res.status}). Refusing metered call.`
-        : `Fixed per-call USD price for "${endpoint}" could not be verified from Treg catalog metadata. Refusing metered call.`,
-      !res.ok ? 502 : 422
+      `Could not verify live Treg catalog price (HTTP ${res.status}). Refusing metered call.`,
+      502
     );
   }
 
-  const unitPriceMicro = usdToMicro(unitPriceUsd);
+  const parsedCatalogPrice = parseFixedPriceFromCatalogPayload(
+    endpoint,
+    res.text,
+    res.contentType
+  );
+
+  // Strict fail-closed on HTTP 2xx: never fall back to a static rate on unrecognized
+  // 200 HTML maintenance pages, 204 empty responses, or variable-pricing metadata.
+  if (parsedCatalogPrice === null) {
+    throw new TregPolicyError(
+      "PRICE_UNKNOWN",
+      `Fixed per-call USD price for "${endpoint}" could not be verified from Treg catalog metadata (HTTP ${res.status}). Refusing metered call.`,
+      422
+    );
+  }
+
+  const unitPriceMicro = usdToMicro(parsedCatalogPrice);
   return {
     endpoint,
     unitPriceUsd: microToUsd(unitPriceMicro),

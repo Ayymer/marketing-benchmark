@@ -197,6 +197,7 @@ export interface BatchEnrichCampaignItemResult {
     | "skipped_already_enriched"
     | "skipped_cached_unavailable"
     | "skipped_no_ad_ids"
+    | "skipped_non_meta"
     | "failed"
     | "stopped_quota";
   attemptedCount: number;
@@ -220,12 +221,36 @@ export interface EnrichBrandCampaignsEuReachBatchResult {
   skippedAlreadyEnrichedCount: number;
   skippedUnavailableCount?: number;
   skippedNoAdIdsCount: number;
+  skippedNonMetaCount?: number;
   remainingUnenrichedCount: number;
   quotaReached: boolean;
   quotaMessage: string | null;
   results: BatchEnrichCampaignItemResult[];
   campaigns: CampaignRecord[];
   warnings: string[];
+}
+
+const NON_META_SOURCE_TYPES = new Set([
+  "treg_google_ads",
+  "treg_tiktok_ads",
+  "treg_linkedin_ads",
+  "agent_activation",
+]);
+
+/**
+ * Meta EU DSA reach enrichment only applies to Meta campaigns; non-Meta channels
+ * (Google/YouTube, TikTok, LinkedIn, TV/OOH/Sponsoring/Events/Partnerships/Press)
+ * must never be sent to the Meta Ad Library EU DSA endpoint.
+ */
+export function isMetaEuReachEligibleCampaign(campaign: {
+  channel?: string | null;
+  sourceType?: string | null;
+}): boolean {
+  const channel = String(campaign.channel || "meta").trim().toLowerCase();
+  if (channel !== "meta") return false;
+  const sourceType = String(campaign.sourceType || "").trim().toLowerCase();
+  if (NON_META_SOURCE_TYPES.has(sourceType)) return false;
+  return true;
 }
 
 export function makeAdDetailsCacheKey(adArchiveId: string): string {
@@ -808,6 +833,12 @@ export async function enrichCampaignEuReach(
   const existing = campRows[0];
   if (!existing) return null;
 
+  if (!isMetaEuReachEligibleCampaign(existing)) {
+    throw new Error(
+      `Meta EU DSA reach enrichment only applies to Meta campaigns (campaign "${existing.name}" is on channel "${existing.channel}").`
+    );
+  }
+
   const currentAds = sanitizeAdsArray(safeJsonParse(existing.adsJson, []));
   const candidates = selectCampaignEnrichCandidates(currentAds);
 
@@ -1079,10 +1110,15 @@ export async function enrichBrandCampaignsEuReachBatch(
   const results: BatchEnrichCampaignItemResult[] = [];
   const warnings: string[] = [];
 
-  // Preload cached empty/unavailable ad lookups so batches advance past empty responses until cache expiry
+  // Preload cached empty/unavailable ad lookups for Meta campaigns only so non-Meta
+  // creative IDs are never sent to or checked against the Meta Ad Library cache.
   const candidateIdsByCampaign = new Map<string, string[]>();
   const allCandidateAdIds: string[] = [];
   for (const camp of allCampaigns) {
+    if (!isMetaEuReachEligibleCampaign(camp)) {
+      candidateIdsByCampaign.set(camp.id, []);
+      continue;
+    }
     const cands = selectCampaignEnrichCandidates(camp.ads)
       .map((a) => a.adArchiveId?.trim())
       .filter((id): id is string => Boolean(id));
@@ -1097,9 +1133,28 @@ export async function enrichBrandCampaignsEuReachBatch(
   let skippedAlreadyEnrichedCount = 0;
   let skippedUnavailableCount = 0;
   let skippedNoAdIdsCount = 0;
+  let skippedNonMetaCount = 0;
   const unenrichedEligible: CampaignRecord[] = [];
 
   for (const camp of allCampaigns) {
+    if (!isMetaEuReachEligibleCampaign(camp)) {
+      skippedNonMetaCount++;
+      results.push({
+        campaignId: camp.id,
+        campaignName: camp.name,
+        status: "skipped_non_meta",
+        attemptedCount: 0,
+        enrichedCount: 0,
+        unavailableCount: 0,
+        cachedCount: 0,
+        failedCount: 0,
+        updatedEstimatedReach: false,
+        euTotalReach: computeCampaignTotalEuReach(camp),
+        warnings: [],
+      });
+      continue;
+    }
+
     const candIds = candidateIdsByCampaign.get(camp.id) || [];
     if (candIds.length === 0) {
       skippedNoAdIdsCount++;
@@ -1249,6 +1304,7 @@ export async function enrichBrandCampaignsEuReachBatch(
     db
   );
   const remainingUnenrichedCount = finalCampaigns.filter((c) => {
+    if (!isMetaEuReachEligibleCampaign(c)) return false;
     const cands = selectCampaignEnrichCandidates(c.ads)
       .map((a) => a.adArchiveId?.trim())
       .filter((id): id is string => Boolean(id));
@@ -1269,6 +1325,7 @@ export async function enrichBrandCampaignsEuReachBatch(
     skippedAlreadyEnrichedCount,
     skippedUnavailableCount,
     skippedNoAdIdsCount,
+    skippedNonMetaCount,
     remainingUnenrichedCount,
     quotaReached,
     quotaMessage,

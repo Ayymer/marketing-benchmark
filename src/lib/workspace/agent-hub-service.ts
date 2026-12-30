@@ -9,7 +9,10 @@ import {
 import { sanitizeHttpUrl } from "../net/url-sanitize";
 import type { BrandOverrides } from "../types";
 import { safeJsonParse } from "../utils";
-import { sanitizeAgentOutput } from "./agent-sanitizer";
+import {
+  sanitizeAgentOutput,
+  stripSensitiveParamsFromUrl,
+} from "./agent-sanitizer";
 import {
   buildBrandEvidenceBundle,
   createBrandingDraftProposal,
@@ -18,7 +21,12 @@ import {
   type BrandingDraftInput,
   type BrandingDraftRecord,
 } from "./branding-evidence-service";
-import { listBrandCampaigns } from "./campaigns-service";
+import {
+  ingestBrandActivations,
+  listBrandCampaigns,
+  type BrandActivationDraftInput,
+  type CampaignRecord,
+} from "./campaigns-service";
 import {
   createExternalCommsItem,
   createSecurityIncidentItem,
@@ -50,6 +58,27 @@ import {
   type OfferRecord,
   type PriceChartItemRecord,
 } from "./offers-service";
+import {
+  computeClientPoolSnapshotFingerprint,
+  getClientPoolEstimate,
+  updateClientPoolEstimate,
+} from "./client-pool-service";
+import {
+  computeTarifsSnapshotFingerprint,
+  createFeeSchedule,
+  getFeeSchedule,
+  listProjectFeeSchedules,
+  listTarifPdfWatches,
+  updateFeeSchedule,
+} from "./tarifs-service";
+import {
+  TarifsValidationError,
+  type CcsfFeeFields,
+  type ClientPoolEstimateRecord,
+  type FeeScheduleRecord,
+  type TarifPdfWatchRecord,
+  type UpdateClientPoolInput,
+} from "./tarifs-types";
 
 export class AgentHubError extends Error {
   public readonly code:
@@ -57,6 +86,7 @@ export class AgentHubError extends Error {
     | "INVALID_URL"
     | "MISSING_CITATION"
     | "HUMAN_LOCKED"
+    | "STALE_DRAFT"
     | "NOT_FOUND";
   public readonly httpStatus: number;
   public readonly details?: Record<string, unknown>;
@@ -210,6 +240,15 @@ export interface AgentBrandContextBundle {
     };
     items: SecurityIncidentItemRecord[];
   };
+  tarifs: {
+    snapshotFingerprint: string;
+    schedules: FeeScheduleRecord[];
+    pdfWatches: TarifPdfWatchRecord[];
+  };
+  clientPool: {
+    snapshotFingerprint: string;
+    estimate: ClientPoolEstimateRecord | null;
+  };
 }
 
 export async function buildAgentBrandContext(
@@ -243,6 +282,9 @@ export async function buildAgentBrandContext(
     brandCampaigns,
     extCommsItems,
     secIncidentItems,
+    brandFeeSchedules,
+    brandPdfWatches,
+    brandClientPool,
   ] = await Promise.all([
     db
       .select({ id: brandingDrafts.id })
@@ -259,6 +301,9 @@ export async function buildAgentBrandContext(
     listBrandCampaigns(projectId, brandId, db),
     listExternalCommsItems(projectId, brandId, {}, db),
     listSecurityIncidentItems(projectId, brandId, {}, db),
+    listProjectFeeSchedules(projectId, { brandId }, db),
+    listTarifPdfWatches(projectId, brandId, db),
+    getClientPoolEstimate(projectId, brandId, db),
   ]);
 
   const safeOffers = (brandOffers || []).map((o) => ({
@@ -284,6 +329,13 @@ export async function buildAgentBrandContext(
     endDate: c.endDate,
     estimatedReach: c.estimatedReach,
     sourceType: c.sourceType,
+    channel: c.channel,
+    country: c.country,
+    format: c.format,
+    theme: c.theme,
+    targetSegment: c.targetSegment,
+    provenance: c.provenance,
+    confidenceScore: c.confidenceScore,
     adCount: c.ads.length,
     lockedFields: c.lockedFields,
     linkedOffers: c.linkedOffers,
@@ -300,8 +352,41 @@ export async function buildAgentBrandContext(
     campaigns: compactCampaigns,
   };
 
-  const extItems = extCommsItems || [];
-  const secItems = secIncidentItems || [];
+  const sanitizeOptionalUrl = (url: string | null | undefined): string | null => {
+    const safe = sanitizeHttpUrl(url);
+    return safe ? stripSensitiveParamsFromUrl(safe) : null;
+  };
+  const sanitizeCitationsList = <T extends { url: string }>(list: T[]): T[] =>
+    list.map((c) => ({
+      ...c,
+      url: sanitizeOptionalUrl(c.url) || stripSensitiveParamsFromUrl(c.url),
+    }));
+
+  const extItems = (extCommsItems || []).map((item) => ({
+    ...item,
+    sourceUrl: sanitizeOptionalUrl(item.sourceUrl),
+    citations: sanitizeCitationsList(item.citations),
+  }));
+  const secItems = (secIncidentItems || []).map((item) => ({
+    ...item,
+    sourceUrl: sanitizeOptionalUrl(item.sourceUrl),
+    citations: sanitizeCitationsList(item.citations),
+  }));
+  const tarifSchedules = (brandFeeSchedules || []).map((sched) => ({
+    ...sched,
+    sourcePdfUrl: sanitizeOptionalUrl(sched.sourcePdfUrl),
+    citations: sanitizeCitationsList(sched.citations),
+  }));
+  const tarifWatches = (brandPdfWatches || []).map((w) => ({
+    ...w,
+    pdfUrl: sanitizeOptionalUrl(w.pdfUrl) || stripSensitiveParamsFromUrl(w.pdfUrl),
+  }));
+  const clientPoolEstimate = brandClientPool.estimate
+    ? {
+        ...brandClientPool.estimate,
+        citations: sanitizeCitationsList(brandClientPool.estimate.citations),
+      }
+    : null;
 
   const bundle: AgentBrandContextBundle = {
     schemaVersion: "1.0.0",
@@ -365,6 +450,15 @@ export async function buildAgentBrandContext(
       },
       items: secItems,
     },
+    tarifs: {
+      snapshotFingerprint: computeTarifsSnapshotFingerprint(tarifSchedules),
+      schedules: tarifSchedules,
+      pdfWatches: tarifWatches,
+    },
+    clientPool: {
+      snapshotFingerprint: computeClientPoolSnapshotFingerprint(clientPoolEstimate),
+      estimate: clientPoolEstimate,
+    },
   };
 
   return sanitizeAgentOutput(bundle);
@@ -382,6 +476,26 @@ export interface AgentOfferDraftPayload {
   welcomeBonus?: string;
   targetInsight?: string;
   sourceUrl?: string | null;
+}
+
+export interface AgentTarifDraftPayload extends Partial<CcsfFeeFields> {
+  bankName?: string;
+  offerName?: string;
+  effectiveDate?: string | null;
+  sourcePdfUrl?: string | null;
+  sourcePdfSha256?: string | null;
+  linkedOfferId?: string | null;
+  frontDoorHook?: string;
+  revenueLevers?: string[];
+  monetizationNote?: string;
+  baseSnapshotFingerprint?: string;
+  baseUpdatedAt?: string;
+}
+
+export interface AgentClientPoolDraftPayload
+  extends Omit<UpdateClientPoolInput, "humanLocked" | "citations"> {
+  baseSnapshotFingerprint?: string;
+  baseUpdatedAt?: string;
 }
 
 export type UnifiedAgentDraftInput =
@@ -417,6 +531,26 @@ export type UnifiedAgentDraftInput =
       sourceAgent?: string;
       payload: Omit<BrandingDraftInput, "citations" | "sourceAgent">;
       citations?: BrandingDraftCitation[];
+    }
+  | {
+      target: "brand_activation";
+      sourceAgent?: string;
+      campaignId?: string;
+      payload: Omit<BrandActivationDraftInput, "sourceCitations" | "campaignId">;
+      citations?: LibraryCitation[];
+    }
+  | {
+      target: "tarif";
+      sourceAgent?: string;
+      scheduleId?: string;
+      payload: AgentTarifDraftPayload;
+      citations?: LibraryCitation[];
+    }
+  | {
+      target: "client_pool";
+      sourceAgent?: string;
+      payload: AgentClientPoolDraftPayload;
+      citations?: LibraryCitation[];
     };
 
 export type UnifiedAgentDraftResult =
@@ -440,6 +574,24 @@ export type UnifiedAgentDraftResult =
       target: "branding";
       action: "created";
       draft: BrandingDraftRecord;
+    }
+  | {
+      target: "brand_activation";
+      action: "created" | "updated";
+      draft: CampaignRecord;
+      citations: LibraryCitation[];
+    }
+  | {
+      target: "tarif";
+      action: "created" | "updated";
+      draft: FeeScheduleRecord;
+      citations: LibraryCitation[];
+    }
+  | {
+      target: "client_pool";
+      action: "created" | "updated";
+      draft: ClientPoolEstimateRecord;
+      citations: LibraryCitation[];
     };
 
 export async function submitAgentDraft(
@@ -449,11 +601,12 @@ export async function submitAgentDraft(
   db: AppDb = getDb()
 ): Promise<UnifiedAgentDraftResult | null> {
   const brandRows = await db
-    .select({ id: projectBrands.id })
+    .select({ id: projectBrands.id, name: projectBrands.name })
     .from(projectBrands)
     .where(and(eq(projectBrands.id, brandId), eq(projectBrands.projectId, projectId)))
     .limit(1);
-  if (brandRows.length === 0) return null;
+  const brandRecord = brandRows[0];
+  if (!brandRecord) return null;
 
   if (input.target === "external_comms") {
     const citations = validateLibraryCitations(input.citations, { required: true });
@@ -775,6 +928,217 @@ export async function submitAgentDraft(
       target: "branding",
       action: "created",
       draft,
+    });
+  }
+
+  if (input.target === "brand_activation") {
+    const citations = validateLibraryCitations(input.citations, {
+      required: true,
+    });
+    const ingested = await ingestBrandActivations(
+      projectId,
+      brandId,
+      [
+        {
+          ...input.payload,
+          ...(input.campaignId ? { campaignId: input.campaignId } : {}),
+          sourceCitations: citations,
+        },
+      ],
+      { db }
+    );
+    if (!ingested) return null;
+    const isUpdated = ingested.updated.length > 0;
+    const draft = isUpdated ? ingested.updated[0] : ingested.created[0];
+    if (!draft) {
+      throw new AgentHubError(
+        "INVALID_INPUT",
+        "Failed to create or update brand activation draft.",
+        400
+      );
+    }
+    return sanitizeAgentOutput({
+      target: "brand_activation",
+      action: isUpdated ? "updated" : "created",
+      draft,
+      citations,
+    });
+  }
+
+  if (input.target === "tarif") {
+    const citations = validateLibraryCitations(input.citations, { required: true });
+    const {
+      baseSnapshotFingerprint,
+      baseUpdatedAt,
+      ...tarifFields
+    } = input.payload;
+
+    const currentSchedules =
+      (await listProjectFeeSchedules(projectId, { brandId }, db)) || [];
+    const currentFingerprint = computeTarifsSnapshotFingerprint(currentSchedules);
+
+    if (
+      baseSnapshotFingerprint &&
+      baseSnapshotFingerprint.trim() !== currentFingerprint
+    ) {
+      throw new TarifsValidationError(
+        "STALE_DRAFT",
+        "Tarif draft rejected: brand fee schedules have changed since baseSnapshotFingerprint was read. Re-fetch context and retry.",
+        409,
+        {
+          expectedFingerprint: currentFingerprint,
+          receivedFingerprint: baseSnapshotFingerprint,
+        }
+      );
+    }
+
+    if (input.scheduleId) {
+      const existing = await getFeeSchedule(projectId, input.scheduleId, db);
+      if (!existing || existing.brandId !== brandId || existing.isMarketBenchmark) {
+        throw new AgentHubError(
+          "NOT_FOUND",
+          "Brand fee schedule not found.",
+          404
+        );
+      }
+      if (existing.humanLocked) {
+        throw new TarifsValidationError(
+          "HUMAN_LOCKED",
+          `Agent draft rejected: fee schedule "${existing.bankName} — ${existing.offerName}" is human-locked.`,
+          409,
+          { scheduleId: existing.id }
+        );
+      }
+      if (baseUpdatedAt && baseUpdatedAt.trim() !== existing.updatedAt) {
+        throw new TarifsValidationError(
+          "STALE_DRAFT",
+          `Tarif draft rejected: fee schedule "${existing.offerName}" was updated since baseUpdatedAt.`,
+          409,
+          {
+            scheduleId: existing.id,
+            expectedUpdatedAt: existing.updatedAt,
+            receivedUpdatedAt: baseUpdatedAt,
+          }
+        );
+      }
+
+      const updated = await updateFeeSchedule(
+        projectId,
+        existing.id,
+        {
+          ...tarifFields,
+          citations,
+        },
+        { actor: "agent", db }
+      );
+      if (!updated) {
+        throw new AgentHubError("NOT_FOUND", "Brand fee schedule not found.", 404);
+      }
+      return sanitizeAgentOutput({
+        target: "tarif",
+        action: "updated",
+        draft: updated,
+        citations,
+      });
+    }
+
+    const offerName = String(tarifFields.offerName || "").trim();
+    if (!offerName) {
+      throw new AgentHubError(
+        "INVALID_INPUT",
+        "offerName is required when creating a new tarif draft.",
+        400
+      );
+    }
+
+    const created = await createFeeSchedule(
+      projectId,
+      {
+        ...tarifFields,
+        brandId,
+        bankName: String(tarifFields.bankName || brandRecord.name).trim(),
+        offerName,
+        isMarketBenchmark: false,
+        sourceType: "agent_mcp",
+        citations,
+      },
+      { actor: "agent", db }
+    );
+    if (!created) return null;
+    return sanitizeAgentOutput({
+      target: "tarif",
+      action: "created",
+      draft: created,
+      citations,
+    });
+  }
+
+  if (input.target === "client_pool") {
+    const citations = validateLibraryCitations(input.citations, { required: true });
+    const {
+      baseSnapshotFingerprint,
+      baseUpdatedAt,
+      ...poolFields
+    } = input.payload;
+
+    const currentState = await getClientPoolEstimate(projectId, brandId, db);
+    const existing = currentState.estimate;
+    const currentFingerprint = computeClientPoolSnapshotFingerprint(existing);
+
+    if (existing?.humanLocked) {
+      throw new TarifsValidationError(
+        "HUMAN_LOCKED",
+        `Agent draft rejected: client pool estimate for "${brandRecord.name}" is human-locked.`,
+        409,
+        { brandId }
+      );
+    }
+
+    if (
+      baseSnapshotFingerprint &&
+      baseSnapshotFingerprint.trim() !== currentFingerprint
+    ) {
+      throw new TarifsValidationError(
+        "STALE_DRAFT",
+        "Client pool draft rejected: estimate has changed since baseSnapshotFingerprint was read. Re-fetch context and retry.",
+        409,
+        {
+          expectedFingerprint: currentFingerprint,
+          receivedFingerprint: baseSnapshotFingerprint,
+        }
+      );
+    }
+
+    if (baseUpdatedAt) {
+      if (!existing || baseUpdatedAt.trim() !== existing.updatedAt) {
+        throw new TarifsValidationError(
+          "STALE_DRAFT",
+          "Client pool draft rejected: estimate was updated since baseUpdatedAt.",
+          409,
+          {
+            expectedUpdatedAt: existing?.updatedAt ?? null,
+            receivedUpdatedAt: baseUpdatedAt,
+          }
+        );
+      }
+    }
+
+    const updated = await updateClientPoolEstimate(
+      projectId,
+      brandId,
+      {
+        ...poolFields,
+        citations,
+      },
+      { actor: "agent", db }
+    );
+    if (!updated) return null;
+
+    return sanitizeAgentOutput({
+      target: "client_pool",
+      action: existing ? "updated" : "created",
+      draft: updated,
+      citations,
     });
   }
 

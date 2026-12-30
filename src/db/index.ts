@@ -242,6 +242,7 @@ interface SqliteMigration {
   version: number;
   name: string;
   requiresForeignKeysOff?: boolean;
+  verifySchemaShape?: (sqlite: Database.Database) => boolean;
   up: (sqlite: Database.Database) => void;
 }
 
@@ -250,6 +251,441 @@ function getTableColumns(sqlite: Database.Database, table: string): Set<string> 
     .prepare(`PRAGMA table_info(${table})`)
     .all() as Array<{ name: string }>;
   return new Set(cols.map((c) => c.name));
+}
+
+function hasTable(sqlite: Database.Database, tableName: string): boolean {
+  const row = sqlite
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(tableName) as { name: string } | undefined;
+  return Boolean(row);
+}
+
+interface TableIndexSpec {
+  name: string;
+  unique: boolean;
+  partial: boolean;
+  columns: string[];
+}
+
+interface TableFkSpec {
+  from: string;
+  table: string;
+  to: string;
+  onDelete: string;
+}
+
+function getTableIndexes(
+  sqlite: Database.Database,
+  tableName: string
+): TableIndexSpec[] {
+  const list = sqlite
+    .prepare(`PRAGMA index_list(${tableName})`)
+    .all() as Array<{ name: string; unique: number; partial?: number }>;
+  return list.map((idx) => {
+    const escaped = idx.name.replace(/'/g, "''");
+    const info = sqlite
+      .prepare(`PRAGMA index_info('${escaped}')`)
+      .all() as Array<{ seqno: number; name: string | null }>;
+    const columns = info
+      .sort((a, b) => a.seqno - b.seqno)
+      .map((c) => c.name || "")
+      .filter(Boolean);
+    return {
+      name: idx.name,
+      unique: idx.unique === 1,
+      partial: idx.partial === 1,
+      columns,
+    };
+  });
+}
+
+function getTableForeignKeys(
+  sqlite: Database.Database,
+  tableName: string
+): TableFkSpec[] {
+  const rows = sqlite
+    .prepare(`PRAGMA foreign_key_list(${tableName})`)
+    .all() as Array<{
+    from: string;
+    table: string;
+    to: string | null;
+    on_delete: string;
+  }>;
+  return rows.map((r) => ({
+    from: r.from,
+    table: r.table,
+    to: String(r.to || ""),
+    onDelete: String(r.on_delete || "").toUpperCase(),
+  }));
+}
+
+function hasIndexMatching(
+  indexes: TableIndexSpec[],
+  expected: { name: string; unique: boolean; columns: readonly string[] }
+): boolean {
+  return indexes.some(
+    (idx) =>
+      idx.name === expected.name &&
+      idx.unique === expected.unique &&
+      idx.partial === false &&
+      idx.columns.length === expected.columns.length &&
+      idx.columns.every((col, i) => col === expected.columns[i])
+  );
+}
+
+function findIncompatibleNamedIndex(
+  indexes: TableIndexSpec[],
+  expected: { name: string; unique: boolean; columns: readonly string[] }
+): TableIndexSpec | undefined {
+  const named = indexes.find((idx) => idx.name === expected.name);
+  if (!named) return undefined;
+  if (hasIndexMatching([named], expected)) return undefined;
+  return named;
+}
+
+function hasForeignKeyMatching(
+  fks: TableFkSpec[],
+  expected: { from: string; table: string; to: string; onDelete: string }
+): boolean {
+  return fks.some(
+    (fk) =>
+      fk.from === expected.from &&
+      fk.table === expected.table &&
+      fk.to === expected.to &&
+      fk.onDelete === expected.onDelete.toUpperCase()
+  );
+}
+
+const F1A_MIGRATION_NAME = "008_f1a_multichannel_media_cache";
+const B4_LEGACY_MIGRATION_NAME = "008_b4_tarifs_client_pool";
+const B4_MIGRATION_NAME = "009_b4_tarifs_client_pool";
+
+const F1A_CAMPAIGN_COLUMNS = [
+  "channel",
+  "country",
+  "format",
+  "theme",
+  "target_segment",
+  "provenance",
+  "confidence_score",
+  "source_citations_json",
+] as const;
+
+const F1A_TABLE_SPECS: Record<
+  string,
+  {
+    columns: readonly string[];
+    indexes: ReadonlyArray<{ name: string; unique: boolean; columns: readonly string[] }>;
+  }
+> = {
+  cached_media_assets: {
+    columns: [
+      "id",
+      "content_sha256",
+      "source_url",
+      "local_rel_path",
+      "mime_type",
+      "media_kind",
+      "width",
+      "height",
+      "duration_sec",
+      "size_bytes",
+      "resolution_cap",
+      "status",
+      "created_at",
+    ],
+    indexes: [
+      { name: "idx_cached_media_assets_sha256", unique: false, columns: ["content_sha256"] },
+      { name: "idx_cached_media_assets_source_url", unique: false, columns: ["source_url"] },
+    ],
+  },
+  workspace_media_settings: {
+    columns: [
+      "id",
+      "channel_video_policies_json",
+      "max_cache_mb",
+      "updated_at",
+    ],
+    indexes: [],
+  },
+};
+
+const F1A_CAMPAIGN_INDEXES: ReadonlyArray<{
+  name: string;
+  unique: boolean;
+  columns: readonly string[];
+}> = [
+  { name: "idx_campaigns_channel", unique: false, columns: ["channel"] },
+  { name: "idx_campaigns_theme", unique: false, columns: ["theme"] },
+  { name: "idx_campaigns_status", unique: false, columns: ["status"] },
+];
+
+const B4_TABLE_SPECS: Record<
+  string,
+  {
+    columns: readonly string[];
+    fks: ReadonlyArray<{ from: string; table: string; to: string; onDelete: string }>;
+    indexes: ReadonlyArray<{ name: string; unique: boolean; columns: readonly string[] }>;
+  }
+> = {
+  fee_schedules: {
+    columns: [
+      "id",
+      "project_id",
+      "brand_id",
+      "bank_name",
+      "offer_name",
+      "is_market_benchmark",
+      "effective_date",
+      "source_type",
+      "source_pdf_url",
+      "source_pdf_sha256",
+      "human_locked",
+      "citations_json",
+      "monthly_subscription_eur",
+      "annual_account_fee_eur",
+      "annual_card_fee_eur",
+      "inactivity_fee_month_eur",
+      "free_eur_atm_unlimited",
+      "free_eur_atm_count_month",
+      "free_eur_atm_amount_month_eur",
+      "paid_atm_fee_eur",
+      "paid_atm_fee_pct",
+      "fx_payment_pct",
+      "fx_payment_fixed_eur",
+      "fx_withdrawal_pct",
+      "fx_withdrawal_fixed_eur",
+      "intervention_commission_eur",
+      "sepa_reject_fee_eur",
+      "overdraft_rate_taeg_pct",
+      "linked_offer_id",
+      "front_door_hook",
+      "revenue_levers_json",
+      "monetization_note",
+      "created_at",
+      "updated_at",
+    ],
+    fks: [
+      { from: "project_id", table: "projects", to: "id", onDelete: "CASCADE" },
+      { from: "brand_id", table: "project_brands", to: "id", onDelete: "CASCADE" },
+      { from: "linked_offer_id", table: "offers", to: "id", onDelete: "SET NULL" },
+    ],
+    indexes: [
+      { name: "idx_fee_schedules_project_id", unique: false, columns: ["project_id"] },
+      { name: "idx_fee_schedules_project_brand", unique: false, columns: ["project_id", "brand_id"] },
+      { name: "idx_fee_schedules_project_benchmark", unique: false, columns: ["project_id", "is_market_benchmark"] },
+    ],
+  },
+  tarif_pdf_watches: {
+    columns: [
+      "id",
+      "project_id",
+      "brand_id",
+      "label",
+      "pdf_url",
+      "etag",
+      "last_modified",
+      "last_sha256",
+      "last_byte_length",
+      "last_checked_at",
+      "last_changed_at",
+      "status",
+      "last_error",
+      "created_at",
+      "updated_at",
+    ],
+    fks: [
+      { from: "project_id", table: "projects", to: "id", onDelete: "CASCADE" },
+      { from: "brand_id", table: "project_brands", to: "id", onDelete: "CASCADE" },
+    ],
+    indexes: [
+      { name: "idx_tarif_pdf_watches_project_brand", unique: false, columns: ["project_id", "brand_id"] },
+      { name: "idx_tarif_pdf_watches_unique_url", unique: true, columns: ["project_id", "brand_id", "pdf_url"] },
+    ],
+  },
+  fee_schedule_snapshots: {
+    columns: [
+      "id",
+      "fee_schedule_id",
+      "project_id",
+      "brand_id",
+      "captured_at",
+      "source_type",
+      "source_pdf_sha256",
+      "fees_json",
+    ],
+    fks: [
+      { from: "fee_schedule_id", table: "fee_schedules", to: "id", onDelete: "CASCADE" },
+      { from: "project_id", table: "projects", to: "id", onDelete: "CASCADE" },
+      { from: "brand_id", table: "project_brands", to: "id", onDelete: "CASCADE" },
+    ],
+    indexes: [
+      { name: "idx_fee_schedule_snapshots_schedule_captured", unique: false, columns: ["fee_schedule_id", "captured_at"] },
+      { name: "idx_fee_schedule_snapshots_project", unique: false, columns: ["project_id"] },
+    ],
+  },
+  client_pool_estimates: {
+    columns: [
+      "id",
+      "project_id",
+      "brand_id",
+      "confidence",
+      "acquisition_demographics_json",
+      "geo_distribution_json",
+      "segment_signals_json",
+      "persona_mix_json",
+      "human_locked",
+      "citations_json",
+      "computed_at",
+      "updated_at",
+    ],
+    fks: [
+      { from: "project_id", table: "projects", to: "id", onDelete: "CASCADE" },
+      { from: "brand_id", table: "project_brands", to: "id", onDelete: "CASCADE" },
+    ],
+    indexes: [
+      { name: "idx_client_pool_estimates_project", unique: false, columns: ["project_id"] },
+      { name: "idx_client_pool_estimates_unique_brand", unique: true, columns: ["project_id", "brand_id"] },
+    ],
+  },
+};
+
+type SchemaInspectionStatus = "complete" | "absent" | "repairable" | "corrupted";
+
+interface SchemaInspectionResult {
+  status: SchemaInspectionStatus;
+  reasons: string[];
+}
+
+function inspectF1aSchema(sqlite: Database.Database): SchemaInspectionResult {
+  const corruptedReasons: string[] = [];
+  const repairableReasons: string[] = [];
+  let anyPresent = false;
+
+  const campCols = getTableColumns(sqlite, "campaigns");
+  const presentCampCols = F1A_CAMPAIGN_COLUMNS.filter((c) => campCols.has(c));
+  const missingCampCols = F1A_CAMPAIGN_COLUMNS.filter((c) => !campCols.has(c));
+  if (presentCampCols.length > 0) anyPresent = true;
+  if (missingCampCols.length > 0) {
+    repairableReasons.push(`campaigns missing columns: ${missingCampCols.join(", ")}`);
+  }
+
+  const campIndexes = getTableIndexes(sqlite, "campaigns");
+  for (const idx of F1A_CAMPAIGN_INDEXES) {
+    const incompatible = findIncompatibleNamedIndex(campIndexes, idx);
+    if (incompatible) {
+      corruptedReasons.push(
+        `campaigns has incompatible index ${idx.name} (partial=${incompatible.partial}, unique=${incompatible.unique}, cols=${incompatible.columns.join(",")})`
+      );
+      anyPresent = true;
+    } else if (!hasIndexMatching(campIndexes, idx)) {
+      repairableReasons.push(`campaigns missing index ${idx.name}`);
+    } else {
+      anyPresent = true;
+    }
+  }
+
+  for (const [tableName, spec] of Object.entries(F1A_TABLE_SPECS)) {
+    if (!hasTable(sqlite, tableName)) {
+      repairableReasons.push(`missing table ${tableName}`);
+      continue;
+    }
+    anyPresent = true;
+    const cols = getTableColumns(sqlite, tableName);
+    const missingCols = spec.columns.filter((c) => !cols.has(c));
+    if (missingCols.length > 0) {
+      corruptedReasons.push(
+        `table ${tableName} is incompatible (missing columns: ${missingCols.join(", ")})`
+      );
+      continue;
+    }
+    const idxs = getTableIndexes(sqlite, tableName);
+    for (const idx of spec.indexes) {
+      const incompatible = findIncompatibleNamedIndex(idxs, idx);
+      if (incompatible) {
+        corruptedReasons.push(
+          `table ${tableName} has incompatible index ${idx.name} (partial=${incompatible.partial}, unique=${incompatible.unique}, cols=${incompatible.columns.join(",")})`
+        );
+      } else if (!hasIndexMatching(idxs, idx)) {
+        repairableReasons.push(`table ${tableName} missing index ${idx.name}`);
+      }
+    }
+  }
+
+  if (corruptedReasons.length > 0) {
+    return { status: "corrupted", reasons: corruptedReasons };
+  }
+  if (!anyPresent) {
+    return { status: "absent", reasons: repairableReasons };
+  }
+  if (repairableReasons.length > 0) {
+    return { status: "repairable", reasons: repairableReasons };
+  }
+  return { status: "complete", reasons: [] };
+}
+
+function inspectB4Schema(sqlite: Database.Database): SchemaInspectionResult {
+  const corruptedReasons: string[] = [];
+  const repairableReasons: string[] = [];
+  let anyPresent = false;
+
+  for (const [tableName, spec] of Object.entries(B4_TABLE_SPECS)) {
+    if (!hasTable(sqlite, tableName)) {
+      repairableReasons.push(`missing table ${tableName}`);
+      continue;
+    }
+    anyPresent = true;
+
+    const cols = getTableColumns(sqlite, tableName);
+    const missingCols = spec.columns.filter((c) => !cols.has(c));
+    if (missingCols.length > 0) {
+      corruptedReasons.push(
+        `table ${tableName} is incompatible (missing columns: ${missingCols.join(", ")})`
+      );
+    }
+
+    const fks = getTableForeignKeys(sqlite, tableName);
+    for (const fk of spec.fks) {
+      if (!hasForeignKeyMatching(fks, fk)) {
+        corruptedReasons.push(
+          `table ${tableName} missing foreign key ${fk.from} -> ${fk.table}(${fk.to}) (ON DELETE ${fk.onDelete})`
+        );
+      }
+    }
+
+    const idxs = getTableIndexes(sqlite, tableName);
+    for (const idx of spec.indexes) {
+      const incompatible = findIncompatibleNamedIndex(idxs, idx);
+      if (incompatible) {
+        corruptedReasons.push(
+          `table ${tableName} has incompatible index ${idx.name} (partial=${incompatible.partial}, unique=${incompatible.unique}, cols=${incompatible.columns.join(",")})`
+        );
+      } else if (!hasIndexMatching(idxs, idx)) {
+        repairableReasons.push(
+          `table ${tableName} missing ${idx.unique ? "unique " : ""}index ${idx.name} (${idx.columns.join(", ")})`
+        );
+      }
+    }
+  }
+
+  if (corruptedReasons.length > 0) {
+    return { status: "corrupted", reasons: corruptedReasons };
+  }
+  if (!anyPresent) {
+    return { status: "absent", reasons: repairableReasons };
+  }
+  if (repairableReasons.length > 0) {
+    return { status: "repairable", reasons: repairableReasons };
+  }
+  return { status: "complete", reasons: [] };
+}
+
+function hasF1aSchemaShape(sqlite: Database.Database): boolean {
+  return inspectF1aSchema(sqlite).status === "complete";
+}
+
+function hasB4SchemaShape(sqlite: Database.Database): boolean {
+  return inspectB4Schema(sqlite).status === "complete";
 }
 
 const MIGRATIONS: SqliteMigration[] = [
@@ -567,24 +1003,365 @@ const MIGRATIONS: SqliteMigration[] = [
       `);
     },
   },
+  {
+    version: 8,
+    name: F1A_MIGRATION_NAME,
+    verifySchemaShape: hasF1aSchemaShape,
+    up(sqlite) {
+      const campaignCols = getTableColumns(sqlite, "campaigns");
+      if (!campaignCols.has("channel")) {
+        sqlite.exec(
+          "ALTER TABLE campaigns ADD COLUMN channel TEXT NOT NULL DEFAULT 'meta'"
+        );
+      }
+      if (!campaignCols.has("country")) {
+        sqlite.exec(
+          "ALTER TABLE campaigns ADD COLUMN country TEXT NOT NULL DEFAULT 'FR'"
+        );
+      }
+      if (!campaignCols.has("format")) {
+        sqlite.exec(
+          "ALTER TABLE campaigns ADD COLUMN format TEXT NOT NULL DEFAULT 'image'"
+        );
+      }
+      if (!campaignCols.has("theme")) {
+        sqlite.exec(
+          "ALTER TABLE campaigns ADD COLUMN theme TEXT NOT NULL DEFAULT 'other'"
+        );
+      }
+      if (!campaignCols.has("target_segment")) {
+        sqlite.exec(
+          "ALTER TABLE campaigns ADD COLUMN target_segment TEXT NOT NULL DEFAULT 'general_brand'"
+        );
+      }
+      if (!campaignCols.has("provenance")) {
+        sqlite.exec(
+          "ALTER TABLE campaigns ADD COLUMN provenance TEXT NOT NULL DEFAULT 'observed'"
+        );
+      }
+      if (!campaignCols.has("confidence_score")) {
+        sqlite.exec("ALTER TABLE campaigns ADD COLUMN confidence_score INTEGER");
+      }
+      if (!campaignCols.has("source_citations_json")) {
+        sqlite.exec(
+          "ALTER TABLE campaigns ADD COLUMN source_citations_json TEXT NOT NULL DEFAULT '[]'"
+        );
+      }
+
+      sqlite.exec(`
+        CREATE INDEX IF NOT EXISTS idx_campaigns_channel ON campaigns(channel);
+        CREATE INDEX IF NOT EXISTS idx_campaigns_theme ON campaigns(theme);
+        CREATE INDEX IF NOT EXISTS idx_campaigns_status ON campaigns(status);
+
+        CREATE TABLE IF NOT EXISTS cached_media_assets (
+          id TEXT PRIMARY KEY NOT NULL,
+          content_sha256 TEXT NOT NULL,
+          source_url TEXT NOT NULL,
+          local_rel_path TEXT NOT NULL,
+          mime_type TEXT NOT NULL,
+          media_kind TEXT NOT NULL,
+          width INTEGER,
+          height INTEGER,
+          duration_sec REAL,
+          size_bytes INTEGER NOT NULL DEFAULT 0,
+          resolution_cap TEXT,
+          status TEXT NOT NULL DEFAULT 'cached',
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_cached_media_assets_sha256
+          ON cached_media_assets(content_sha256);
+        CREATE INDEX IF NOT EXISTS idx_cached_media_assets_source_url
+          ON cached_media_assets(source_url);
+
+        CREATE TABLE IF NOT EXISTS workspace_media_settings (
+          id TEXT PRIMARY KEY NOT NULL,
+          channel_video_policies_json TEXT NOT NULL DEFAULT '{"meta":true,"tiktok":true,"linkedin":true,"google_youtube":false,"tv_cinema":false}',
+          max_cache_mb INTEGER NOT NULL DEFAULT 2048,
+          updated_at TEXT NOT NULL
+        );
+      `);
+
+      const defaultPolicies = JSON.stringify({
+        meta: true,
+        tiktok: true,
+        linkedin: true,
+        google_youtube: false,
+        tv_cinema: false,
+      });
+      sqlite
+        .prepare(
+          `INSERT OR IGNORE INTO workspace_media_settings
+           (id, channel_video_policies_json, max_cache_mb, updated_at)
+           VALUES ('default', ?, 2048, ?)`
+        )
+        .run(defaultPolicies, new Date().toISOString());
+    },
+  },
+  {
+    version: 9,
+    name: B4_MIGRATION_NAME,
+    verifySchemaShape: hasB4SchemaShape,
+    up(sqlite) {
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS fee_schedules (
+          id TEXT PRIMARY KEY NOT NULL,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          brand_id TEXT REFERENCES project_brands(id) ON DELETE CASCADE,
+          bank_name TEXT NOT NULL,
+          offer_name TEXT NOT NULL,
+          is_market_benchmark INTEGER NOT NULL DEFAULT 0,
+          effective_date TEXT,
+          source_type TEXT NOT NULL DEFAULT 'manual',
+          source_pdf_url TEXT,
+          source_pdf_sha256 TEXT,
+          human_locked INTEGER NOT NULL DEFAULT 0,
+          citations_json TEXT NOT NULL DEFAULT '[]',
+          monthly_subscription_eur REAL,
+          annual_account_fee_eur REAL,
+          annual_card_fee_eur REAL,
+          inactivity_fee_month_eur REAL,
+          free_eur_atm_unlimited INTEGER,
+          free_eur_atm_count_month INTEGER,
+          free_eur_atm_amount_month_eur REAL,
+          paid_atm_fee_eur REAL,
+          paid_atm_fee_pct REAL,
+          fx_payment_pct REAL,
+          fx_payment_fixed_eur REAL,
+          fx_withdrawal_pct REAL,
+          fx_withdrawal_fixed_eur REAL,
+          intervention_commission_eur REAL,
+          sepa_reject_fee_eur REAL,
+          overdraft_rate_taeg_pct REAL,
+          linked_offer_id TEXT REFERENCES offers(id) ON DELETE SET NULL,
+          front_door_hook TEXT NOT NULL DEFAULT '',
+          revenue_levers_json TEXT NOT NULL DEFAULT '[]',
+          monetization_note TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_fee_schedules_project_id
+          ON fee_schedules(project_id);
+        CREATE INDEX IF NOT EXISTS idx_fee_schedules_project_brand
+          ON fee_schedules(project_id, brand_id);
+        CREATE INDEX IF NOT EXISTS idx_fee_schedules_project_benchmark
+          ON fee_schedules(project_id, is_market_benchmark);
+
+        CREATE TABLE IF NOT EXISTS tarif_pdf_watches (
+          id TEXT PRIMARY KEY NOT NULL,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          brand_id TEXT NOT NULL REFERENCES project_brands(id) ON DELETE CASCADE,
+          label TEXT NOT NULL,
+          pdf_url TEXT NOT NULL,
+          etag TEXT,
+          last_modified TEXT,
+          last_sha256 TEXT,
+          last_byte_length INTEGER,
+          last_checked_at TEXT,
+          last_changed_at TEXT,
+          status TEXT NOT NULL DEFAULT 'active',
+          last_error TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_tarif_pdf_watches_project_brand
+          ON tarif_pdf_watches(project_id, brand_id);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_tarif_pdf_watches_unique_url
+          ON tarif_pdf_watches(project_id, brand_id, pdf_url);
+
+        CREATE TABLE IF NOT EXISTS fee_schedule_snapshots (
+          id TEXT PRIMARY KEY NOT NULL,
+          fee_schedule_id TEXT NOT NULL REFERENCES fee_schedules(id) ON DELETE CASCADE,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          brand_id TEXT REFERENCES project_brands(id) ON DELETE CASCADE,
+          captured_at TEXT NOT NULL,
+          source_type TEXT NOT NULL,
+          source_pdf_sha256 TEXT,
+          fees_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_fee_schedule_snapshots_schedule_captured
+          ON fee_schedule_snapshots(fee_schedule_id, captured_at);
+        CREATE INDEX IF NOT EXISTS idx_fee_schedule_snapshots_project
+          ON fee_schedule_snapshots(project_id);
+
+        CREATE TABLE IF NOT EXISTS client_pool_estimates (
+          id TEXT PRIMARY KEY NOT NULL,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          brand_id TEXT NOT NULL REFERENCES project_brands(id) ON DELETE CASCADE,
+          confidence TEXT NOT NULL DEFAULT 'low',
+          acquisition_demographics_json TEXT NOT NULL DEFAULT '{}',
+          geo_distribution_json TEXT NOT NULL DEFAULT '{}',
+          segment_signals_json TEXT NOT NULL DEFAULT '[]',
+          persona_mix_json TEXT NOT NULL DEFAULT '{}',
+          human_locked INTEGER NOT NULL DEFAULT 0,
+          citations_json TEXT NOT NULL DEFAULT '[]',
+          computed_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_client_pool_estimates_project
+          ON client_pool_estimates(project_id);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_client_pool_estimates_unique_brand
+          ON client_pool_estimates(project_id, brand_id);
+      `);
+    },
+  },
 ];
 
 /**
  * Runs versioned, transactional one-time SQLite migrations recorded in `schema_migrations`.
- * Preserves all existing rows in `data/benchmark.db` and never re-runs applied migrations.
+ * Preserves all existing rows in `data/benchmark.db`, reconciles historical F1A/B4
+ * version #8 lineage conflicts atomically by migration name + full structural schema inspection
+ * (columns, unique indexes, and foreign keys), rejects corrupted schemas or ambiguous ledger
+ * collisions explicitly, and never re-runs already-satisfied migrations.
  */
 export function runVersionedMigrations(sqlite: Database.Database): void {
-  const appliedRows = sqlite
-    .prepare("SELECT version FROM schema_migrations")
-    .all() as Array<{ version: number }>;
-  const applied = new Set(appliedRows.map((r) => r.version));
+  const readLedger = () =>
+    sqlite
+      .prepare(
+        "SELECT version, name, applied_at FROM schema_migrations ORDER BY version ASC"
+      )
+      .all() as Array<{ version: number; name: string; applied_at: string }>;
+
+  let appliedRows = readLedger();
+  const v8Row = appliedRows.find((r) => r.version === 8);
+  const v9Row = appliedRows.find((r) => r.version === 9);
+
+  // Reject ambiguous/unknown ledger entries at versions 8 or 9 instead of silently renaming them.
+  if (
+    v8Row &&
+    v8Row.name !== F1A_MIGRATION_NAME &&
+    v8Row.name !== B4_LEGACY_MIGRATION_NAME
+  ) {
+    throw new Error(
+      `Migration lineage conflict at version 8: unexpected migration "${v8Row.name}". Expected "${F1A_MIGRATION_NAME}" or legacy "${B4_LEGACY_MIGRATION_NAME}".`
+    );
+  }
+  if (v9Row && v9Row.name !== B4_MIGRATION_NAME) {
+    throw new Error(
+      `Migration lineage conflict at version 9: unexpected migration "${v9Row.name}". Expected "${B4_MIGRATION_NAME}".`
+    );
+  }
+  if (v8Row?.name === B4_LEGACY_MIGRATION_NAME && v9Row) {
+    throw new Error(
+      `Ambiguous migration ledger: both legacy version 8 ("${v8Row.name}") and version 9 ("${v9Row.name}") are recorded.`
+    );
+  }
+
+  // Validate existing F1A/B4 physical schemas eagerly so corrupted tables are never silently accepted.
+  const preF1a = inspectF1aSchema(sqlite);
+  if (preF1a.status === "corrupted") {
+    throw new Error(
+      `Incompatible F1A schema detected: ${preF1a.reasons.join("; ")}`
+    );
+  }
+  const preB4 = inspectB4Schema(sqlite);
+  if (preB4.status === "corrupted") {
+    throw new Error(
+      `Incompatible B4 schema detected: ${preB4.reasons.join("; ")}`
+    );
+  }
+
+  // Atomic lineage reconciliation for B4-only v8 DBs:
+  // Remap B4 (v8 -> v9), repair any missing B4 indexes, AND apply/record F1A (#8)
+  // inside a SINGLE SQLite transaction so a failure in F1A rolls back the remap cleanly.
+  if (v8Row?.name === B4_LEGACY_MIGRATION_NAME) {
+    if (preB4.status === "absent") {
+      throw new Error(
+        `Migration ledger records "${B4_LEGACY_MIGRATION_NAME}" at version 8, but no B4 tables exist.`
+      );
+    }
+    const f1aMigration = MIGRATIONS.find((m) => m.version === 8)!;
+    const b4Migration = MIGRATIONS.find((m) => m.version === 9)!;
+
+    const atomicRemapAndF1aTx = sqlite.transaction(() => {
+      if (preB4.status === "repairable") {
+        b4Migration.up(sqlite);
+      }
+      const verifiedB4 = inspectB4Schema(sqlite);
+      if (verifiedB4.status !== "complete") {
+        throw new Error(
+          `B4 schema verification failed during v8->v9 remap: ${verifiedB4.reasons.join("; ")}`
+        );
+      }
+
+      sqlite
+        .prepare(
+          "UPDATE schema_migrations SET version = 9, name = ? WHERE version = 8"
+        )
+        .run(B4_MIGRATION_NAME);
+
+      f1aMigration.up(sqlite);
+      const verifiedF1a = inspectF1aSchema(sqlite);
+      if (verifiedF1a.status !== "complete") {
+        throw new Error(
+          `F1A schema verification failed during atomic upgrade: ${verifiedF1a.reasons.join("; ")}`
+        );
+      }
+
+      sqlite
+        .prepare(
+          "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)"
+        )
+        .run(f1aMigration.version, f1aMigration.name, new Date().toISOString());
+    });
+
+    atomicRemapAndF1aTx();
+    appliedRows = readLedger();
+  }
+
+  const appliedByVersion = new Map(appliedRows.map((r) => [r.version, r]));
+  const appliedByName = new Map(appliedRows.map((r) => [r.name, r]));
 
   const recordStmt = sqlite.prepare(
     "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)"
   );
 
   for (const migration of MIGRATIONS) {
-    if (applied.has(migration.version)) continue;
+    const existingByVersion = appliedByVersion.get(migration.version);
+    const existingByName = appliedByName.get(migration.name);
+
+    if (existingByVersion) {
+      // Version row already exists: for F1A (#8) and B4 (#9), inspect full structural shape
+      // (columns, unique indexes, foreign keys). Safely repair missing indexes/columns if repairable;
+      // throw explicitly on incompatible/corrupted schemas.
+      if (migration.version === 8 || migration.version === 9) {
+        const inspect =
+          migration.version === 8 ? inspectF1aSchema : inspectB4Schema;
+        const result = inspect(sqlite);
+        if (result.status === "corrupted") {
+          throw new Error(
+            `Incompatible schema for migration ${migration.name}: ${result.reasons.join("; ")}`
+          );
+        }
+        if (result.status === "repairable" || result.status === "absent") {
+          if (migration.requiresForeignKeysOff) {
+            sqlite.pragma("foreign_keys = OFF");
+          }
+          try {
+            const repairTx = sqlite.transaction(() => {
+              migration.up(sqlite);
+              const post = inspect(sqlite);
+              if (post.status !== "complete") {
+                throw new Error(
+                  `Schema repair failed for migration ${migration.name}: ${post.reasons.join("; ")}`
+                );
+              }
+            });
+            repairTx();
+          } finally {
+            if (migration.requiresForeignKeysOff) {
+              sqlite.pragma("foreign_keys = ON");
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    if (existingByName && existingByName.version !== migration.version) {
+      throw new Error(
+        `Migration lineage conflict: "${migration.name}" is already recorded under version ${existingByName.version} instead of ${migration.version}.`
+      );
+    }
 
     if (migration.requiresForeignKeysOff) {
       sqlite.pragma("foreign_keys = OFF");
@@ -592,6 +1369,16 @@ export function runVersionedMigrations(sqlite: Database.Database): void {
     try {
       const applyTx = sqlite.transaction(() => {
         migration.up(sqlite);
+        if (migration.version === 8 || migration.version === 9) {
+          const inspect =
+            migration.version === 8 ? inspectF1aSchema : inspectB4Schema;
+          const post = inspect(sqlite);
+          if (post.status !== "complete") {
+            throw new Error(
+              `Post-migration verification failed for ${migration.name}: ${post.reasons.join("; ")}`
+            );
+          }
+        }
         recordStmt.run(migration.version, migration.name, new Date().toISOString());
       });
       applyTx();

@@ -1,7 +1,11 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
+  CAMPAIGN_CHANNELS,
+  CAMPAIGN_FORMATS,
   CAMPAIGN_LOCKABLE_FIELDS,
+  CAMPAIGN_TARGET_SEGMENTS,
+  CAMPAIGN_THEMES,
   deleteBrandCampaign,
   updateBrandCampaign,
 } from "@/lib/workspace/campaigns-service";
@@ -18,6 +22,11 @@ const lockableFieldEnum = z.enum(
     "startDate",
     "endDate",
     "estimatedReach",
+    "channel",
+    "country",
+    "format",
+    "theme",
+    "targetSegment",
   ]
 );
 
@@ -32,6 +41,12 @@ const updateCampaignSchema = z.object({
   startDate: z.string().max(40).nullable().optional(),
   endDate: z.string().max(40).nullable().optional(),
   estimatedReach: z.string().max(80).nullable().optional(),
+  channel: z.enum(CAMPAIGN_CHANNELS).optional(),
+  country: z.string().trim().min(2).max(3).optional(),
+  format: z.enum(CAMPAIGN_FORMATS).optional(),
+  theme: z.enum(CAMPAIGN_THEMES).optional(),
+  targetSegment: z.enum(CAMPAIGN_TARGET_SEGMENTS).optional(),
+  confidenceScore: z.number().int().min(0).max(100).nullable().optional(),
   lockedFields: z.array(lockableFieldEnum).max(20).optional(),
   autoLockEditedFields: z.boolean().optional(),
   offerIds: z.array(z.string().max(64)).max(50).optional(),
