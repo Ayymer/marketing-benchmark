@@ -66,9 +66,9 @@ const createDraftSchema = z.object({
   citations: z.array(
     z.object({
       field: citationFieldEnum,
-      evidenceRef: z.string().min(1).max(160),
-      label: z.string().min(1).max(120),
-      url: z.string().min(1).max(1000),
+      evidenceRef: z.string().trim().min(1).max(160),
+      label: z.string().trim().min(1).max(120),
+      url: z.string().trim().min(1).max(1000),
       quote: z.string().max(280).optional(),
       capturedAt: z.string().max(64).optional(),
       inferred: z.boolean().optional(),

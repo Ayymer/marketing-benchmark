@@ -97,8 +97,43 @@ export function redactSecretValue(
 
   // Generic defense-in-depth scrubbing of token headers / realistic Treg token shapes
   // while preserving legitimate snake_case provider/key identifiers like "treg_meta_ads".
+  // 1. Quoted JSON header / secret fields (e.g. "X-Treg-Token":"...", "Authorization":"Basic ...", "Cookie":"...")
+  out = out.replace(
+    /("?(?:x-treg-token|x-api-key|(?:proxy-)?authorization|(?:set-)?cookie|benchmark_vault_key|vault_master_key|treg_api_token|openai_api_key|anthropic_api_key|gemini_api_key|client_secret|access_token|refresh_token|api_key)"?\s*:\s*")([^"]*)(")/gi,
+    "$1[REDACTED]$3"
+  );
+  // 2. Unquoted header / env-var style tokens
   out = out.replace(/(x-treg-token\s*[:=]\s*)([^\s"',;}\]]+)/gi, "$1[REDACTED]");
-  out = out.replace(/(authorization\s*[:=]\s*bearer\s+)([^\s"',;}\]]+)/gi, "$1[REDACTED]");
+  out = out.replace(/(x-api-key\s*[:=]\s*)([^\s"',;}\]]+)/gi, "$1[REDACTED]");
+  out = out.replace(
+    /((?:proxy-)?authorization\s*[:=]\s*(?:bearer|basic)\s+)([^\s"',;}\]]+)/gi,
+    "$1[REDACTED]"
+  );
+  out = out.replace(/(\b(?:set-)?cookie\s*:\s*)([^\r\n"}\]]+)/gi, "$1[REDACTED]");
+  out = out.replace(
+    /(\b(?:BENCHMARK_VAULT_KEY|VAULT_MASTER_KEY|TREG_API_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|CLIENT_SECRET|ACCESS_TOKEN|REFRESH_TOKEN|API_KEY)\s*[:=]\s*["']?)([^\s"',;}\]]+)/gi,
+    "$1[REDACTED]"
+  );
+  // 3. Standalone Basic <base64> credentials when base64 decodes to user:pass
+  out = out.replace(/\b(Basic\s+)([A-Za-z0-9+/]{8,}={0,2})\b/g, (match, prefix, b64) => {
+    try {
+      const decoded = Buffer.from(b64, "base64").toString("utf8");
+      if (decoded.includes(":")) {
+        return `${prefix}[REDACTED]`;
+      }
+    } catch {
+      // ignore invalid base64
+    }
+    return match;
+  });
+  // 4. Embedded URL userinfo (https://user:pass@host or https://token@host)
+  out = out.replace(/(https?:\/\/)([^/\s@"'<>]+@)/gi, "$1[REDACTED]@");
+  // 5. Sensitive URL query parameters
+  out = out.replace(
+    /([?&](?:access_token|api_key|apikey|token|secret|client_secret|refresh_token|password|passwd)=)([^&#\s"'<>}\]]+)/gi,
+    "$1[REDACTED]"
+  );
+  // 6. Realistic Treg token shapes (preserving safe identifiers like treg_meta_ads)
   out = out.replace(/\btreg_[A-Za-z0-9_\-.]{10,}\b/g, (match) => {
     if (SAFE_TREG_IDENTIFIERS.has(match)) return match;
     const suffix = match.slice("treg_".length);

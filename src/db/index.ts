@@ -454,6 +454,61 @@ const MIGRATIONS: SqliteMigration[] = [
       `);
     },
   },
+  {
+    version: 6,
+    name: "006_b2_libraries",
+    up(sqlite) {
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS external_comms_items (
+          id TEXT PRIMARY KEY NOT NULL,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          brand_id TEXT NOT NULL REFERENCES project_brands(id) ON DELETE CASCADE,
+          title TEXT NOT NULL,
+          category TEXT NOT NULL DEFAULT 'other',
+          summary TEXT NOT NULL DEFAULT '',
+          source_url TEXT,
+          published_at TEXT,
+          sentiment TEXT NOT NULL DEFAULT 'neutral',
+          status TEXT NOT NULL DEFAULT 'draft',
+          human_locked INTEGER NOT NULL DEFAULT 0,
+          citations_json TEXT NOT NULL DEFAULT '[]',
+          created_by TEXT NOT NULL DEFAULT 'human',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_external_comms_project_id
+          ON external_comms_items(project_id);
+        CREATE INDEX IF NOT EXISTS idx_external_comms_brand_id
+          ON external_comms_items(brand_id);
+        CREATE INDEX IF NOT EXISTS idx_external_comms_brand_status
+          ON external_comms_items(brand_id, status);
+
+        CREATE TABLE IF NOT EXISTS security_incidents_items (
+          id TEXT PRIMARY KEY NOT NULL,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          brand_id TEXT NOT NULL REFERENCES project_brands(id) ON DELETE CASCADE,
+          title TEXT NOT NULL,
+          category TEXT NOT NULL DEFAULT 'other',
+          severity TEXT NOT NULL DEFAULT 'medium',
+          summary TEXT NOT NULL DEFAULT '',
+          source_url TEXT,
+          occurred_at TEXT,
+          status TEXT NOT NULL DEFAULT 'draft',
+          human_locked INTEGER NOT NULL DEFAULT 0,
+          citations_json TEXT NOT NULL DEFAULT '[]',
+          created_by TEXT NOT NULL DEFAULT 'human',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_security_incidents_project_id
+          ON security_incidents_items(project_id);
+        CREATE INDEX IF NOT EXISTS idx_security_incidents_brand_id
+          ON security_incidents_items(brand_id);
+        CREATE INDEX IF NOT EXISTS idx_security_incidents_brand_status
+          ON security_incidents_items(brand_id, status);
+      `);
+    },
+  },
 ];
 
 /**
