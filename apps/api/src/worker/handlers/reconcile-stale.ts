@@ -16,6 +16,10 @@ import {
   sanitizeWorkerError,
 } from "../queues.js";
 
+export const MIN_STALE_LAYER1_THRESHOLD_MS = 60_000 as const;
+export const MIN_ORPHAN_PAID_RUN_GRACE_MS = 60_000 as const;
+export const MAX_RECONCILE_LIMIT = 500 as const;
+
 export interface ReconcileStaleHandlerDeps {
   db: AppDb;
   pool: pg.Pool;
@@ -23,7 +27,24 @@ export interface ReconcileStaleHandlerDeps {
   notifyChannel?: string;
   staleLayer1ThresholdMs?: number;
   orphanPaidRunGraceMs?: number;
+  /** Programmatic-only force override (queue payload `force` is always ignored). */
+  force?: boolean;
   now?: () => Date;
+}
+
+function clampMinThresholdMs(
+  candidate: unknown,
+  fallback: number | undefined,
+  minMs: number,
+): number | undefined {
+  const raw =
+    typeof candidate === "number" && Number.isFinite(candidate)
+      ? candidate
+      : fallback;
+  if (raw === undefined || !Number.isFinite(raw)) {
+    return undefined;
+  }
+  return Math.max(minMs, Math.trunc(raw));
 }
 
 export interface ReconcileStaleHandlerContext {
@@ -53,19 +74,24 @@ export function createReconcileStaleHandler(deps: ReconcileStaleHandlerDeps) {
         typeof data.workspaceId === "string" && data.workspaceId.trim()
           ? data.workspaceId.trim()
           : undefined;
-      const staleThresholdMs =
-        typeof data.staleLayer1ThresholdMs === "number"
-          ? data.staleLayer1ThresholdMs
-          : deps.staleLayer1ThresholdMs;
-      const orphanRunGraceMs =
-        typeof data.orphanPaidRunGraceMs === "number"
-          ? data.orphanPaidRunGraceMs
-          : deps.orphanPaidRunGraceMs;
+      const staleThresholdMs = clampMinThresholdMs(
+        data.staleLayer1ThresholdMs,
+        deps.staleLayer1ThresholdMs,
+        MIN_STALE_LAYER1_THRESHOLD_MS,
+      );
+      const orphanRunGraceMs = clampMinThresholdMs(
+        data.orphanPaidRunGraceMs,
+        deps.orphanPaidRunGraceMs,
+        MIN_ORPHAN_PAID_RUN_GRACE_MS,
+      );
       const limit =
-        typeof data.limit === "number" && Number.isInteger(data.limit)
-          ? data.limit
+        typeof data.limit === "number" &&
+        Number.isInteger(data.limit) &&
+        data.limit > 0
+          ? Math.min(data.limit, MAX_RECONCILE_LIMIT)
           : undefined;
-      const force = typeof data.force === "boolean" ? data.force : undefined;
+      // Ignore `force` from untrusted queue payloads; only honor programmatic `deps.force`.
+      const force = deps.force === true ? true : undefined;
 
       // 1. Reconcile orphaned Layer 1 runs
       let layer1ReconciledCount = 0;

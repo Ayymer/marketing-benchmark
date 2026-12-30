@@ -594,6 +594,7 @@ describe("M4a-1 pg-boss@10.4.2 Worker Runtime E2E (Postgres 16)", () => {
     };
 
     const channel = harness.channel("paid_crash");
+    let clockOffsetMs = 0;
     const runtime = createWorkerRuntime({
       connectionString: harness.connectionString,
       searchPath: harness.searchPath,
@@ -603,6 +604,7 @@ describe("M4a-1 pg-boss@10.4.2 Worker Runtime E2E (Postgres 16)", () => {
       tregTransport: crashingTransport,
       priceFetcher: FIXED_PRICE_001,
       vaultOptions: VAULT_OPTS,
+      now: () => new Date(Date.now() + clockOffsetMs),
       paidHooks: {
         async afterDispatchCommitBeforeHttp() {
           // Simulate abrupt worker crash right after committing `dispatching` (`dispatched_at IS NOT NULL`)
@@ -659,10 +661,11 @@ describe("M4a-1 pg-boss@10.4.2 Worker Runtime E2E (Postgres 16)", () => {
     expect(JSON.stringify(failedJob.output)).not.toContain(TREG_TOKEN);
     expect(JSON.stringify(failedJob.output)).toContain("[REDACTED]");
 
-    // Run runs.reconcile-stale -> conservatively transitions post-dispatch crash to uncertain
+    // Advance clock past the dispatching lease (5m default) and run runs.reconcile-stale ->
+    // conservatively transitions post-dispatch crash to uncertain (queue payload `force` is ignored).
+    clockOffsetMs = 10 * 60 * 1_000;
     const reconcileJobId = await enqueueReconcileStaleJob(runtime.boss, {
       workspaceId: WS_ALPHA,
-      force: true,
     });
     await waitForBossJobState(
       runtime.boss,

@@ -23,7 +23,8 @@ export interface RunEventsSnapshotPayload {
 }
 
 export interface RunEventsRouteDeps {
-  hub: RunEventsHub;
+  hub?: RunEventsHub;
+  getHub?: () => RunEventsHub;
   getDb?: () => AppDb;
   /** Interval for `: keepalive\n\n` heartbeat frames. Defaults to `15_000` ms. */
   keepaliveIntervalMs?: number;
@@ -115,7 +116,7 @@ async function loadAuthorizedRunSnapshot(
  * Chained Hono router implementing the race-free SSE `LISTEN/NOTIFY` protocol
  * on `GET /api/runs/:id/events` (Rev 2.1 §6.3).
  */
-export function createRunEventsRouter(deps: RunEventsRouteDeps) {
+export function createRunEventsRouter(deps: RunEventsRouteDeps = {}) {
   const keepaliveIntervalMs = Math.max(
     10,
     deps.keepaliveIntervalMs ?? DEFAULT_SSE_KEEPALIVE_INTERVAL_MS,
@@ -127,6 +128,18 @@ export function createRunEventsRouter(deps: RunEventsRouteDeps) {
 
   const resolveDb = (c: { get: (k: "db") => AppDb | undefined }): AppDb =>
     c.get("db") ?? (deps.getDb ? deps.getDb() : getAppDb(c as never));
+
+  const resolveHub = (): RunEventsHub => {
+    const hub = deps.hub ?? deps.getHub?.();
+    if (!hub) {
+      throw new HttpError(
+        503,
+        "SSE_UNAVAILABLE",
+        "Run event stream hub is not configured.",
+      );
+    }
+    return hub;
+  };
 
   return new Hono<AppEnv>().get(
     "/api/runs/:id/events",
@@ -142,6 +155,7 @@ export function createRunEventsRouter(deps: RunEventsRouteDeps) {
       }
 
       const db = resolveDb(c);
+      const hub = resolveHub();
       const workspaceId = principal.workspaceId;
       const runId = c.req.param("id");
       const lastEventId = parseLastEventId(c.req.header("last-event-id"));
@@ -149,7 +163,7 @@ export function createRunEventsRouter(deps: RunEventsRouteDeps) {
 
       // Step 1: Ensure dedicated Postgres LISTEN session is active BEFORE subscribing.
       try {
-        await deps.hub.ensureListening();
+        await hub.ensureListening();
       } catch (err) {
         const safeErr = sanitizeAgentOutput({
           message:
@@ -162,6 +176,7 @@ export function createRunEventsRouter(deps: RunEventsRouteDeps) {
 
       // Mutable stream coordination state shared across subscription & ReadableStream.
       let closed = false;
+      let hubClosed = false;
       let snapshotEmitted = false;
       let lastSentRevision = -1;
       let bufferedMaxRevision: number | null = null;
@@ -182,10 +197,10 @@ export function createRunEventsRouter(deps: RunEventsRouteDeps) {
       // Step 2: Register in-memory subscriber listener BEFORE querying the DB snapshot
       // so any notification emitted during the snapshot read is buffered, never lost.
       let scheduleRefreshImpl: ((force: boolean) => void) | null = null;
+      let closeStreamImpl: (() => void) | null = null;
 
-      const unsubscribe = deps.hub.subscribe(
-        runId,
-        (event: RunEventNotification) => {
+      const unsubscribe = hub.subscribe(runId, {
+        onNotification: (event: RunEventNotification) => {
           if (closed) return;
           if (!snapshotEmitted) {
             bufferedMaxRevision =
@@ -204,7 +219,7 @@ export function createRunEventsRouter(deps: RunEventsRouteDeps) {
               : Math.max(highestPendingRevision, event.revision);
           scheduleRefreshImpl?.(false);
         },
-        () => {
+        onReconnect: () => {
           if (closed) return;
           if (!snapshotEmitted) {
             bufferedForceRefresh = true;
@@ -212,7 +227,11 @@ export function createRunEventsRouter(deps: RunEventsRouteDeps) {
           }
           scheduleRefreshImpl?.(true);
         },
-      );
+        onClose: () => {
+          hubClosed = true;
+          closeStreamImpl?.();
+        },
+      });
 
       // Step 3: Read authorized DB snapshot (must belong to caller's workspace).
       let initialSnapshot: RunEventsSnapshotPayload | null;
@@ -265,6 +284,7 @@ export function createRunEventsRouter(deps: RunEventsRouteDeps) {
         refreshDirty = false;
         forceResnapshot = false;
         scheduleRefreshImpl = null;
+        closeStreamImpl = null;
       };
 
       const closeStream = () => {
@@ -279,6 +299,8 @@ export function createRunEventsRouter(deps: RunEventsRouteDeps) {
           }
         }
       };
+
+      closeStreamImpl = closeStream;
 
       const sendRaw = (frame: string): boolean => {
         if (closed || !streamController) return false;
@@ -295,7 +317,7 @@ export function createRunEventsRouter(deps: RunEventsRouteDeps) {
         closeStream();
       };
 
-      if (abortSignal.aborted) {
+      if (abortSignal.aborted || hubClosed) {
         cleanup();
         return new Response(null, {
           status: 200,
@@ -425,7 +447,7 @@ export function createRunEventsRouter(deps: RunEventsRouteDeps) {
           streamController = controller;
           abortSignal.addEventListener("abort", onAbort, { once: true });
 
-          if (abortSignal.aborted) {
+          if (abortSignal.aborted || hubClosed) {
             closeStream();
             return;
           }

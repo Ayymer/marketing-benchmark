@@ -23,6 +23,7 @@ export interface Layer1SyncOutcome {
 
 export interface RunsRouteDeps {
   getDb?: () => AppDb;
+  notifyChannel?: string;
   enqueueLayer1Run?: (
     input: Layer1RunEnqueueInput,
   ) => Promise<string> | Promise<void>;
@@ -98,6 +99,7 @@ export function createRunsRouter(deps: RunsRouteDeps = {}) {
                   status: "failed",
                   completedAt: new Date(),
                 },
+                { notifyChannel: deps.notifyChannel },
               ).catch(() => undefined);
             }
             finalStatus = "failed";
@@ -115,6 +117,7 @@ export function createRunsRouter(deps: RunsRouteDeps = {}) {
                 status: syncOutcome.status,
                 completedAt: new Date(),
               },
+              { notifyChannel: deps.notifyChannel },
             );
             finalStatus = syncOutcome.status;
           }
@@ -142,6 +145,7 @@ export function createRunsRouter(deps: RunsRouteDeps = {}) {
                 status: "failed",
                 completedAt: new Date(),
               },
+              { notifyChannel: deps.notifyChannel },
             ).catch(() => undefined);
             throw new HttpError(
               503,
@@ -161,7 +165,9 @@ export function createRunsRouter(deps: RunsRouteDeps = {}) {
       const principal = requirePrincipal(c);
       const runId = c.req.param("id");
 
-      await reconcileStaleRuns(db, principal.workspaceId);
+      await reconcileStaleRuns(db, principal.workspaceId, {
+        notifyChannel: deps.notifyChannel,
+      });
 
       const detail = await getRunDetail(db, principal.workspaceId, runId);
       if (!detail) {

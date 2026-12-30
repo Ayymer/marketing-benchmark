@@ -40,6 +40,10 @@
       "types": "./dist/media/index.d.ts",
       "import": "./dist/media/index.js"
     },
+    "./mcp": {
+      "types": "./dist/mcp/index.d.ts",
+      "import": "./dist/mcp/index.js"
+    },
     "./paid": {
       "types": "./dist/paid/index.d.ts",
       "import": "./dist/paid/index.js"

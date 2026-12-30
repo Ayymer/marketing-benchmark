@@ -1,5 +1,6 @@
 export {
   createMcpRouter,
+  DEFAULT_MCP_BODY_LIMIT_BYTES,
   DEFAULT_MCP_PROTOCOL_VERSION,
   isMcpAcceptHeaderAcceptable,
   MCP_SUPPORTED_PROTOCOL_VERSIONS,
