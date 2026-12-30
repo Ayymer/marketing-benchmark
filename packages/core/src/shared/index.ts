@@ -15,4 +15,6 @@ export * from "./libraries-types.js";
 export * from "./swipe-boards-types.js";
 export * from "./tarifs-types.js";
 export * from "./types.js";
+export * from "./ui-labels.js";
 export * from "./url-sanitize.js";
+export * from "./workspace-dto.js";

@@ -12,11 +12,7 @@ import {
   runs,
 } from "../db/schema/index.js";
 import type { UrlValidatorPort } from "../ports/index.js";
-import {
-  type BundledPresetDefinition,
-  getBundledPresetById,
-  loadBundledPresets,
-} from "../presets/index.js";
+import { getBundledPresetById, loadBundledPresets } from "../presets/index.js";
 import {
   compareHomepageMessaging,
   type HomepageMessagingDiff,
@@ -49,6 +45,16 @@ import {
   escapeMarkdownUrl,
   sanitizeHttpUrl,
 } from "../shared/url-sanitize.js";
+import type {
+  BrandTrendPoint,
+  CapabilityMatrix,
+  CapabilityMatrixCell,
+  FolderSummary,
+  PresetDefinition,
+  ProjectBrandNavItem,
+  ProjectSummary,
+  RunSummary,
+} from "../shared/workspace-dto.js";
 import {
   assertWorkspaceId,
   formatIso,
@@ -58,93 +64,21 @@ import {
   lockScopedBrandForUpdate,
 } from "./workspace-scope.js";
 
-export type PresetDefinition = BundledPresetDefinition;
+export type {
+  BrandTrendPoint,
+  CapabilityMatrix,
+  CapabilityMatrixCell,
+  FolderSummary,
+  PresetDefinition,
+  ProjectBrandNavItem,
+  ProjectSummary,
+  RunSummary,
+};
 export {
   getBundledPresetById,
   hasEquivalentMessagingChange,
   loadBundledPresets,
 };
-
-export interface FolderSummary {
-  id: string;
-  workspaceId: string;
-  name: string;
-  position: number;
-  createdAt: string;
-}
-
-export interface ProjectBrandNavItem {
-  id: string;
-  domain: string;
-  name: string;
-  position: number;
-  entryUrl: string | null;
-}
-
-export interface BrandTrendPoint {
-  runId: string;
-  startedAt: string;
-  appRating: number | null;
-  appRatingCount: number | null;
-  appVersion: string | null;
-  messagingStatus: ObservationStatus | null;
-  messagingSourceUrl: string | null;
-  messagingProvider: string | null;
-  messagingSchemaVersion: string | null;
-  h1Count: number;
-  ctaCount: number;
-  promoCount: number;
-  contentHash: string | null;
-  reachableOffers: number;
-}
-
-export interface ProjectSummary {
-  id: string;
-  workspaceId: string;
-  folderId: string | null;
-  name: string;
-  description: string;
-  country: string;
-  presetId: string | null;
-  brandCount: number;
-  brands: ProjectBrandNavItem[];
-  runCount: number;
-  lastRunAt: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface RunSummary {
-  id: string;
-  projectId: string;
-  status: string;
-  layerScope: string;
-  quotedCostUsd: number;
-  actualCostUsd: number | null;
-  costStatus: string;
-  progress: RunProgress;
-  inputsSnapshot: RunInputsSnapshot;
-  revision: number;
-  startedAt: string;
-  updatedAt: string | null;
-  dispatchedAt: string | null;
-  completedAt: string | null;
-}
-
-export interface CapabilityMatrixCell {
-  brandId: string;
-  capability: string;
-  observations: ObservationRecord[];
-  primaryStatus: ObservationStatus | "empty";
-  providers: string[];
-  totalCostUsd: number;
-}
-
-export interface CapabilityMatrix {
-  capabilities: string[];
-  brands: BrandInput[];
-  cells: Record<string, Record<string, CapabilityMatrixCell>>;
-}
 
 export interface UpsertObservationInput {
   id?: string;

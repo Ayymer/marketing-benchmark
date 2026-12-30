@@ -2,29 +2,27 @@ import type {
   CampaignChannel,
   CampaignSourceType,
 } from "../shared/campaign-taxonomy.js";
-
-export const ALLOWLISTED_TREG_ENDPOINT = "virloai.meta-ads.library.advertiser";
-export const SCRAPECREATORS_TREG_ENDPOINT =
-  "scrapecreators.v1-facebook-adlibrary-company-ads";
-export const SCRAPECREATORS_GOOGLE_ADS_ENDPOINT =
-  "scrapecreators.v1-google-company-ads";
-export const SCRAPECREATORS_TIKTOK_ADS_ENDPOINT =
-  "scrapecreators.v1-tiktok-ad-library-search";
-export const ANYAPI_LINKEDIN_ADS_ENDPOINT = "anyapi.linkedin.ads_search";
-export const HARVESTAPI_LINKEDIN_ADS_ENDPOINT =
-  "harvestapi.linkedin.ads.search";
-
-export const ALLOWLISTED_TREG_ENDPOINTS = [
+import {
   ALLOWLISTED_TREG_ENDPOINT,
-  SCRAPECREATORS_TREG_ENDPOINT,
-  SCRAPECREATORS_GOOGLE_ADS_ENDPOINT,
-  SCRAPECREATORS_TIKTOK_ADS_ENDPOINT,
+  ALLOWLISTED_TREG_ENDPOINTS,
+  type AllowlistedTregEndpoint,
   ANYAPI_LINKEDIN_ADS_ENDPOINT,
   HARVESTAPI_LINKEDIN_ADS_ENDPOINT,
-] as const;
+  SCRAPECREATORS_GOOGLE_ADS_ENDPOINT,
+  SCRAPECREATORS_TIKTOK_ADS_ENDPOINT,
+  SCRAPECREATORS_TREG_ENDPOINT,
+} from "../shared/workspace-dto.js";
 
-export type AllowlistedTregEndpoint =
-  (typeof ALLOWLISTED_TREG_ENDPOINTS)[number];
+export {
+  ALLOWLISTED_TREG_ENDPOINT,
+  ALLOWLISTED_TREG_ENDPOINTS,
+  type AllowlistedTregEndpoint,
+  ANYAPI_LINKEDIN_ADS_ENDPOINT,
+  HARVESTAPI_LINKEDIN_ADS_ENDPOINT,
+  SCRAPECREATORS_GOOGLE_ADS_ENDPOINT,
+  SCRAPECREATORS_TIKTOK_ADS_ENDPOINT,
+  SCRAPECREATORS_TREG_ENDPOINT,
+};
 
 export const TREG_ALLOWED_ORIGIN = "https://treg.to";
 export const TREG_CATALOG_URL = `${TREG_ALLOWED_ORIGIN}/catalog/meta-ads/library.advertiser`;

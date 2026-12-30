@@ -8,6 +8,10 @@ import {
   formatIso,
   formatNullableIso,
 } from "../services/workspace-scope.js";
+import type {
+  VaultSecretSummary,
+  VaultStatusResponse,
+} from "../shared/workspace-dto.js";
 import {
   buildVaultAad,
   buildWorkspaceV1Aad,
@@ -29,28 +33,7 @@ import {
 export const TREG_SECRET_KEY = "treg_api_token";
 export const TREG_PROVIDER = "treg";
 
-export interface VaultSecretSummary {
-  id: string;
-  workspaceId: string;
-  secretKey: string;
-  provider: string;
-  keyVersion: VaultKeyVersion;
-  configured: boolean;
-  hintLast4: string;
-  fingerprintPrefix: string;
-  lastVerifiedAt: string | null;
-  updatedAt: string;
-}
-
-export interface VaultStatusResponse {
-  workspaceId: string;
-  vaultReady: boolean;
-  keySource: string | null;
-  keyError: string | null;
-  keyErrorCode: string | null;
-  setupInstructions: string;
-  secrets: VaultSecretSummary[];
-}
+export type { VaultSecretSummary, VaultStatusResponse };
 
 export interface DecryptedConnectorSecret {
   id: string;

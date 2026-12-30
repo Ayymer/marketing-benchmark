@@ -11,6 +11,11 @@ import {
 } from "../db/schema/index.js";
 import { RevisionConflictError } from "../ports/index.js";
 import { sanitizeHttpUrl } from "../shared/url-sanitize.js";
+import type {
+  LinkedCampaignBadge,
+  OfferRecord,
+  PriceChartItemRecord,
+} from "../shared/workspace-dto.js";
 import {
   assertWorkspaceId,
   formatIso,
@@ -19,43 +24,7 @@ import {
   lockScopedBrandForUpdate,
 } from "./workspace-scope.js";
 
-export interface LinkedCampaignBadge {
-  id: string;
-  name: string;
-  status: string;
-}
-
-export interface OfferRecord {
-  id: string;
-  projectId: string;
-  brandId: string;
-  title: string;
-  category: string;
-  priceSummary: string;
-  conditions: string;
-  welcomeBonus: string;
-  targetInsight: string;
-  sourceUrl: string | null;
-  status: "active" | "draft" | "archived";
-  lockedFields: string[];
-  position: number;
-  linkedCampaigns: LinkedCampaignBadge[];
-  revision: number;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface PriceChartItemRecord {
-  id: string;
-  projectId: string;
-  brandId: string;
-  metricKey: string;
-  metricLabel: string;
-  valueText: string;
-  notes: string;
-  sourceUrl: string | null;
-  updatedAt: string;
-}
+export type { LinkedCampaignBadge, OfferRecord, PriceChartItemRecord };
 
 export const BANKING_PRICE_CHART_TEMPLATE: Array<{
   metricKey: string;
