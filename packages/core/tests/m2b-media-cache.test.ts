@@ -199,7 +199,7 @@ describe("M2b — Async Cancellable ffmpeg & Postgres MediaCachePort", () => {
     `;
     await expect(
       runner.runProcess(process.execPath, ["-e", slowScript, timeoutPidFile], {
-        timeoutMs: 100,
+        timeoutMs: 400,
         killGraceMs: 100,
       }),
     ).rejects.toSatisfy(

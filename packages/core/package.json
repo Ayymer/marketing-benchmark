@@ -43,6 +43,10 @@
     "./paid": {
       "types": "./dist/paid/index.d.ts",
       "import": "./dist/paid/index.js"
+    },
+    "./migration": {
+      "types": "./dist/migration/index.d.ts",
+      "import": "./dist/migration/index.js"
     }
   },
   "scripts": {
@@ -50,16 +54,19 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "db:generate": "drizzle-kit generate --config ./drizzle.config.ts"
+    "db:generate": "drizzle-kit generate --config ./drizzle.config.ts",
+    "migrate:sqlite": "node ./dist/migration/cli.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1199.0",
+    "better-sqlite3": "^11.9.1",
     "drizzle-orm": "^0.43.1",
     "pg": "^8.14.1",
     "pg-boss": "10.4.2",
     "zod": "^3.24.4"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^22.15.18",
     "@types/pg": "^8.11.11",
     "drizzle-kit": "^0.31.11",

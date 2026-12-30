@@ -981,6 +981,16 @@ export async function resolveUncertainPaidAttempt(
       const remainingUncertain = allRunAttempts.some(
         (a) => a.status === "uncertain" || a.status === "dispatching",
       );
+      const anyUnknownMigratedBilling = allRunAttempts.some((a) => {
+        if (a.status !== "completed") return false;
+        const audit = readJsonb<Record<string, unknown> | null>(
+          a.resolutionAuditJson,
+          null,
+        );
+        return (
+          audit?.migratedFromSqlite === true && audit?.actualCostMicro === null
+        );
+      });
       const totalMicro = allRunAttempts.reduce(
         (acc, a) => acc + (a.status === "completed" ? a.unitPriceMicro : 0),
         0,
@@ -989,13 +999,14 @@ export async function resolveUncertainPaidAttempt(
         (a) => a.status === "completed" && a.unitPriceMicro > 0,
       );
 
-      const nextRunCostStatus: RunCostStatus = remainingUncertain
-        ? "uncertain"
-        : anyCharged
-          ? "confirmed"
-          : lockedRun.quotedCostUsd === 0
-            ? "free"
-            : "not_charged";
+      const nextRunCostStatus: RunCostStatus =
+        remainingUncertain || anyUnknownMigratedBilling
+          ? "uncertain"
+          : anyCharged
+            ? "confirmed"
+            : lockedRun.quotedCostUsd === 0
+              ? "free"
+              : "not_charged";
 
       const existingProgress = readJsonb<Record<string, unknown>>(
         lockedRun.progressJson,
@@ -1009,7 +1020,10 @@ export async function resolveUncertainPaidAttempt(
         .update(runs)
         .set({
           costStatus: nextRunCostStatus,
-          actualCostUsd: remainingUncertain ? null : microToUsd(totalMicro),
+          actualCostUsd:
+            remainingUncertain || anyUnknownMigratedBilling
+              ? null
+              : microToUsd(totalMicro),
           updatedAt: now,
           revision: sql`${runs.revision} + 1`,
           progressJson: {

@@ -30,20 +30,49 @@ export async function queryDbNow(
 }
 
 /**
- * Prefix owned exclusively by M2b `media-cache-service.ts` for in-flight
- * quota reservation markers inside `collector_cache`. Paid cache helpers MUST
- * NEVER read, overwrite, or evict any `media_res:*` key.
+ * Prefixes owned by internal subsystems inside `collector_cache` (`media_res:*`
+ * for M2b media quota reservations, `migration_pub:*` and `migration_manifest:*`
+ * for M2d migration durability markers). Paid cache helpers MUST NEVER read,
+ * overwrite, or evict any protected internal key.
  */
 export const MEDIA_RESERVATION_CACHE_KEY_PREFIX = "media_res:" as const;
+export const MIGRATION_PUB_CACHE_KEY_PREFIX = "migration_pub:" as const;
+export const MIGRATION_MANIFEST_CACHE_KEY_PREFIX =
+  "migration_manifest:" as const;
+
+export const PROTECTED_INTERNAL_CACHE_KEY_PREFIXES = [
+  MEDIA_RESERVATION_CACHE_KEY_PREFIX,
+  MIGRATION_PUB_CACHE_KEY_PREFIX,
+  MIGRATION_MANIFEST_CACHE_KEY_PREFIX,
+] as const;
 
 export function isMediaReservationCacheKey(cacheKey: string): boolean {
   return cacheKey.startsWith(MEDIA_RESERVATION_CACHE_KEY_PREFIX);
+}
+
+export function isMigrationInternalCacheKey(cacheKey: string): boolean {
+  return (
+    cacheKey.startsWith(MIGRATION_PUB_CACHE_KEY_PREFIX) ||
+    cacheKey.startsWith(MIGRATION_MANIFEST_CACHE_KEY_PREFIX)
+  );
+}
+
+export function isProtectedInternalCacheKey(cacheKey: string): boolean {
+  return (
+    isMediaReservationCacheKey(cacheKey) ||
+    isMigrationInternalCacheKey(cacheKey)
+  );
 }
 
 export function assertNotMediaReservationCacheKey(cacheKey: string): void {
   if (isMediaReservationCacheKey(cacheKey)) {
     throw new Error(
       `Refusing paid collector_cache operation on protected media reservation key "${cacheKey}".`,
+    );
+  }
+  if (isMigrationInternalCacheKey(cacheKey)) {
+    throw new Error(
+      `Refusing paid collector_cache operation on protected migration internal key "${cacheKey}".`,
     );
   }
 }
@@ -171,6 +200,8 @@ export async function getValidWorkspacePaidCacheRow(
         eq(collectorCache.capability, "paid_ads"),
         gt(collectorCache.expiresAt, now),
         sql`NOT starts_with(${collectorCache.cacheKey}, ${MEDIA_RESERVATION_CACHE_KEY_PREFIX})`,
+        sql`NOT starts_with(${collectorCache.cacheKey}, ${MIGRATION_PUB_CACHE_KEY_PREFIX})`,
+        sql`NOT starts_with(${collectorCache.cacheKey}, ${MIGRATION_MANIFEST_CACHE_KEY_PREFIX})`,
       ),
     )
     .limit(1);
@@ -198,6 +229,8 @@ export async function evictWorkspacePaidCacheKey(
         eq(collectorCache.cacheKey, cacheKey),
         eq(collectorCache.capability, "paid_ads"),
         sql`NOT starts_with(${collectorCache.cacheKey}, ${MEDIA_RESERVATION_CACHE_KEY_PREFIX})`,
+        sql`NOT starts_with(${collectorCache.cacheKey}, ${MIGRATION_PUB_CACHE_KEY_PREFIX})`,
+        sql`NOT starts_with(${collectorCache.cacheKey}, ${MIGRATION_MANIFEST_CACHE_KEY_PREFIX})`,
       ),
     )
     .returning({ cacheKey: collectorCache.cacheKey });
@@ -225,6 +258,8 @@ export async function purgeExpiredPaidCacheEntries(
         eq(collectorCache.capability, "paid_ads"),
         lt(collectorCache.expiresAt, now),
         sql`NOT starts_with(${collectorCache.cacheKey}, ${MEDIA_RESERVATION_CACHE_KEY_PREFIX})`,
+        sql`NOT starts_with(${collectorCache.cacheKey}, ${MIGRATION_PUB_CACHE_KEY_PREFIX})`,
+        sql`NOT starts_with(${collectorCache.cacheKey}, ${MIGRATION_MANIFEST_CACHE_KEY_PREFIX})`,
       ),
     )
     .returning({ cacheKey: collectorCache.cacheKey });

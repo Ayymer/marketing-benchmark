@@ -21,6 +21,7 @@
     "v2:typecheck": "pnpm --filter @perca/core run build && pnpm --filter '@perca/*' run typecheck",
     "v2:build": "pnpm --filter @perca/core run build && pnpm --filter @perca/api run build && pnpm --filter @perca/web run build",
     "v2:test": "pnpm --filter '@perca/*' run test",
+    "v2:migrate:sqlite": "pnpm --filter @perca/core run build && node packages/core/dist/migration/cli.js",
     "v2:dev:api": "pnpm --filter @perca/api run dev",
     "v2:dev:web": "pnpm --filter @perca/web run dev",
     "db:up": "docker compose up -d",

@@ -114,6 +114,16 @@ export async function recomputeAndFinalizeRunIfTerminal(
   }
 
   // Zero active (`reserved`/`dispatching`) attempts remain -> finalize atomically!
+  const anyUnknownMigratedBilling = attemptRows.some((a) => {
+    if (a.status !== "completed") return false;
+    const audit = readJsonb<Record<string, unknown> | null>(
+      a.resolutionAuditJson,
+      null,
+    );
+    return (
+      audit?.migratedFromSqlite === true && audit?.actualCostMicro === null
+    );
+  });
   const confirmedMicro = attemptRows.reduce(
     (acc, a) => acc + (a.status === "completed" ? a.unitPriceMicro : 0),
     0,
@@ -127,18 +137,20 @@ export async function recomputeAndFinalizeRunIfTerminal(
     (o) => o.status === "ok" && o.cached,
   );
 
-  const finalCostStatus: RunCostStatus = anyUncertain
-    ? "uncertain"
-    : anyCharged
-      ? "confirmed"
-      : lockedRun.quotedCostUsd === 0 ||
-          (anyCachedObservation && !anyDispatched)
-        ? "free"
-        : "not_charged";
+  const finalCostStatus: RunCostStatus =
+    anyUncertain || anyUnknownMigratedBilling
+      ? "uncertain"
+      : anyCharged
+        ? "confirmed"
+        : lockedRun.quotedCostUsd === 0 ||
+            (anyCachedObservation && !anyDispatched)
+          ? "free"
+          : "not_charged";
 
-  const finalActualCostUsd: number | null = anyUncertain
-    ? null
-    : microToUsd(confirmedMicro);
+  const finalActualCostUsd: number | null =
+    anyUncertain || anyUnknownMigratedBilling
+      ? null
+      : microToUsd(confirmedMicro);
 
   const allFailedNotCharged =
     attemptRows.length > 0 &&
