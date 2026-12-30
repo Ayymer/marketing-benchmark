@@ -509,6 +509,64 @@ const MIGRATIONS: SqliteMigration[] = [
       `);
     },
   },
+  {
+    version: 7,
+    name: "007_b5_flows_swipe_boards",
+    up(sqlite) {
+      const captureCols = getTableColumns(sqlite, "manual_captures");
+      if (!captureCols.has("flow_id")) {
+        sqlite.exec("ALTER TABLE manual_captures ADD COLUMN flow_id TEXT");
+      }
+      if (!captureCols.has("flow_name")) {
+        sqlite.exec("ALTER TABLE manual_captures ADD COLUMN flow_name TEXT");
+      }
+      if (!captureCols.has("flow_category")) {
+        sqlite.exec("ALTER TABLE manual_captures ADD COLUMN flow_category TEXT");
+      }
+      if (!captureCols.has("step_order")) {
+        sqlite.exec("ALTER TABLE manual_captures ADD COLUMN step_order INTEGER");
+      }
+      if (!captureCols.has("step_caption")) {
+        sqlite.exec("ALTER TABLE manual_captures ADD COLUMN step_caption TEXT");
+      }
+
+      sqlite.exec(`
+        CREATE INDEX IF NOT EXISTS idx_manual_captures_flow_steps
+          ON manual_captures(project_id, brand_id, flow_id, step_order);
+
+        CREATE TABLE IF NOT EXISTS swipe_boards (
+          id TEXT PRIMARY KEY NOT NULL,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_swipe_boards_project_updated
+          ON swipe_boards(project_id, updated_at);
+
+        CREATE TABLE IF NOT EXISTS swipe_board_items (
+          id TEXT PRIMARY KEY NOT NULL,
+          board_id TEXT NOT NULL REFERENCES swipe_boards(id) ON DELETE CASCADE,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          brand_id TEXT NOT NULL REFERENCES project_brands(id) ON DELETE CASCADE,
+          item_type TEXT NOT NULL,
+          ref_id TEXT NOT NULL,
+          title TEXT NOT NULL,
+          notes TEXT NOT NULL DEFAULT '',
+          thumbnail_url TEXT,
+          source_url TEXT,
+          tags_json TEXT NOT NULL DEFAULT '[]',
+          position INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_swipe_board_items_board_position
+          ON swipe_board_items(board_id, position);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_swipe_board_items_unique_pin
+          ON swipe_board_items(board_id, brand_id, item_type, ref_id);
+      `);
+    },
+  },
 ];
 
 /**

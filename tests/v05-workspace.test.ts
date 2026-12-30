@@ -491,7 +491,7 @@ describe("v0.5 Core Marketing Workspace & 5 Bundled Practical Hardening Fixes", 
       const migs = m1.sqlite
         .prepare("SELECT version FROM schema_migrations ORDER BY version")
         .all() as Array<{ version: number }>;
-      expect(migs.map((m) => m.version)).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(migs.map((m) => m.version)).toEqual([1, 2, 3, 4, 5, 6, 7]);
 
       const preservedObs = m1.sqlite
         .prepare("SELECT id, typed_value_json FROM observations WHERE id = 'obs-28-ads'")
@@ -507,7 +507,7 @@ describe("v0.5 Core Marketing Workspace & 5 Bundled Practical Hardening Fixes", 
       const migs = m2.sqlite
         .prepare("SELECT version FROM schema_migrations ORDER BY version")
         .all() as Array<{ version: number }>;
-      expect(migs.map((m) => m.version)).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(migs.map((m) => m.version)).toEqual([1, 2, 3, 4, 5, 6, 7]);
     } finally {
       m2.sqlite.close();
     }

@@ -353,10 +353,21 @@ export const manualCaptures = sqliteTable(
     mimeType: text("mime_type").notNull(),
     sizeBytes: integer("size_bytes").notNull(),
     createdAt: text("created_at").notNull(),
+    flowId: text("flow_id"),
+    flowName: text("flow_name"),
+    flowCategory: text("flow_category"), // onboarding | card | savings | app_home | kyc | support | other
+    stepOrder: integer("step_order"),
+    stepCaption: text("step_caption"),
   },
   (table) => [
     index("idx_manual_captures_project_id").on(table.projectId),
     index("idx_manual_captures_brand_section").on(table.brandId, table.section),
+    index("idx_manual_captures_flow_steps").on(
+      table.projectId,
+      table.brandId,
+      table.flowId,
+      table.stepOrder
+    ),
   ]
 );
 
@@ -425,5 +436,66 @@ export const securityIncidentsItems = sqliteTable(
     index("idx_security_incidents_project_id").on(table.projectId),
     index("idx_security_incidents_brand_id").on(table.brandId),
     index("idx_security_incidents_brand_status").on(table.brandId, table.status),
+  ]
+);
+
+/* =========================================================================
+ * B5 Foreplay-Lite Cross-Brand Swipe Boards Tables
+ * ========================================================================= */
+
+export const swipeBoards = sqliteTable(
+  "swipe_boards",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    description: text("description").notNull().default(""),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("idx_swipe_boards_project_updated").on(
+      table.projectId,
+      table.updatedAt
+    ),
+  ]
+);
+
+export const swipeBoardItems = sqliteTable(
+  "swipe_board_items",
+  {
+    id: text("id").primaryKey(),
+    boardId: text("board_id")
+      .notNull()
+      .references(() => swipeBoards.id, { onDelete: "cascade" }),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => projectBrands.id, { onDelete: "cascade" }),
+    itemType: text("item_type").notNull(), // ad | capture | campaign
+    refId: text("ref_id").notNull(),
+    title: text("title").notNull(),
+    notes: text("notes").notNull().default(""),
+    thumbnailUrl: text("thumbnail_url"),
+    sourceUrl: text("source_url"),
+    tagsJson: text("tags_json").notNull().default("[]"),
+    position: integer("position").notNull().default(0),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [
+    index("idx_swipe_board_items_board_position").on(
+      table.boardId,
+      table.position
+    ),
+    uniqueIndex("idx_swipe_board_items_unique_pin").on(
+      table.boardId,
+      table.brandId,
+      table.itemType,
+      table.refId
+    ),
   ]
 );
