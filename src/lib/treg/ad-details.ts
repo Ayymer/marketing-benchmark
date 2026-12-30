@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { and, eq, gt } from "drizzle-orm";
+import { and, eq, gt, inArray } from "drizzle-orm";
 import { getDb, type AppDb } from "@/db";
 import { campaigns, collectorCache, projectBrands } from "@/db/schema";
 import { safeFetch, type SafeFetchOptions } from "../net/safe-fetch";
@@ -35,8 +35,128 @@ import {
 export const TREG_AD_DETAILS_FREE_ENDPOINT =
   "scrapecreators.v1-facebook-adlibrary-ad:free";
 
+export const DEFAULT_BATCH_ENRICH_LIMIT = 3;
+export const MAX_BATCH_ENRICH_LIMIT = 10;
+
 const AD_DETAILS_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const MAX_ENRICH_ADS_PER_CAMPAIGN = 3;
+
+const FREE_QUOTA_ERROR_RE =
+  /\b(quota|rate\s?limit|too\s+many\s+requests|daily\s+(?:free\s+)?limit|free\s+(?:tier|quota|limit)|limit\s+(?:reached|exceeded)|exhausted|payment\s+required)\b/i;
+
+function matchesFreeQuotaErrorText(raw: string): boolean {
+  if (!raw) return false;
+  return FREE_QUOTA_ERROR_RE.test(raw.replace(/[_-]+/g, " "));
+}
+
+const ERROR_ENVELOPE_KEYS = new Set([
+  "error",
+  "errors",
+  "message",
+  "msg",
+  "code",
+  "error_code",
+  "errorCode",
+  "detail",
+  "details",
+  "reason",
+  "status",
+  "statusText",
+  "type",
+]);
+
+const WRAPPER_ENVELOPE_KEYS = new Set(["body", "data", "meta", "response"]);
+
+function collectEnvelopeErrorSignals(
+  node: unknown,
+  inErrorSubtree: boolean,
+  depth = 0
+): { messages: string[]; quotaStatusHit: boolean; hasExplicitErrorField: boolean } {
+  const messages: string[] = [];
+  let quotaStatusHit = false;
+  let hasExplicitErrorField = false;
+
+  if (depth > 5 || node === null || node === undefined) {
+    return { messages, quotaStatusHit, hasExplicitErrorField };
+  }
+
+  if (typeof node === "string") {
+    if (inErrorSubtree && node.trim()) {
+      messages.push(node.trim());
+    }
+    return { messages, quotaStatusHit, hasExplicitErrorField };
+  }
+
+  if (typeof node === "number") {
+    if (inErrorSubtree && (node === 429 || node === 402)) {
+      quotaStatusHit = true;
+      messages.push(`HTTP ${node}`);
+    }
+    return { messages, quotaStatusHit, hasExplicitErrorField };
+  }
+
+  if (Array.isArray(node)) {
+    for (const item of node.slice(0, 10)) {
+      const sub = collectEnvelopeErrorSignals(item, inErrorSubtree, depth + 1);
+      messages.push(...sub.messages);
+      if (sub.quotaStatusHit) quotaStatusHit = true;
+      if (sub.hasExplicitErrorField) hasExplicitErrorField = true;
+    }
+    return { messages, quotaStatusHit, hasExplicitErrorField };
+  }
+
+  if (!isPlainObject(node)) {
+    return { messages, quotaStatusHit, hasExplicitErrorField };
+  }
+
+  for (const [key, value] of Object.entries(node)) {
+    if (value === null || value === undefined || value === false) continue;
+    const isErrKey = ERROR_ENVELOPE_KEYS.has(key);
+    const isWrapKey = WRAPPER_ENVELOPE_KEYS.has(key);
+    if (!isErrKey && !isWrapKey && !inErrorSubtree) continue;
+
+    if (key === "error" || key === "errors") {
+      hasExplicitErrorField = true;
+    }
+    if ((key === "status" || key === "code") && (value === 429 || value === 402)) {
+      quotaStatusHit = true;
+    }
+
+    const sub = collectEnvelopeErrorSignals(
+      value,
+      inErrorSubtree || isErrKey,
+      depth + 1
+    );
+    messages.push(...sub.messages);
+    if (sub.quotaStatusHit) quotaStatusHit = true;
+    if (sub.hasExplicitErrorField) hasExplicitErrorField = true;
+  }
+
+  return { messages, quotaStatusHit, hasExplicitErrorField };
+}
+
+export function hasUsableEuData(
+  details: Pick<ParsedAdEuDsaDetails, "euTotalReach" | "euTargetSummary" | "euDemographics">
+): boolean {
+  return (
+    (typeof details.euTotalReach === "number" &&
+      Number.isFinite(details.euTotalReach) &&
+      details.euTotalReach >= 0) ||
+    Boolean(details.euTargetSummary) ||
+    Boolean(details.euDemographics)
+  );
+}
+
+export class TregFreeQuotaExceededError extends Error {
+  public readonly code = "FREE_QUOTA_REACHED" as const;
+  public readonly httpStatus: number;
+
+  constructor(message: string, httpStatus = 429) {
+    super(message);
+    this.name = "TregFreeQuotaExceededError";
+    this.httpStatus = httpStatus;
+  }
+}
 
 export interface ParsedAdEuDsaDetails {
   adArchiveId: string;
@@ -59,9 +179,52 @@ export interface EnrichCampaignEuReachResult {
   campaign: CampaignRecord;
   attemptedCount: number;
   enrichedCount: number;
+  unavailableCount?: number;
   cachedCount: number;
   failedCount: number;
   updatedEstimatedReach: boolean;
+  quotaReached?: boolean;
+  quotaMessage?: string | null;
+  warnings: string[];
+}
+
+export interface BatchEnrichCampaignItemResult {
+  campaignId: string;
+  campaignName: string;
+  status:
+    | "enriched"
+    | "unavailable"
+    | "skipped_already_enriched"
+    | "skipped_cached_unavailable"
+    | "skipped_no_ad_ids"
+    | "failed"
+    | "stopped_quota";
+  attemptedCount: number;
+  enrichedCount: number;
+  unavailableCount?: number;
+  cachedCount: number;
+  failedCount: number;
+  updatedEstimatedReach: boolean;
+  euTotalReach: number | null;
+  warnings: string[];
+}
+
+export interface EnrichBrandCampaignsEuReachBatchResult {
+  endpoint: typeof TREG_AD_DETAILS_FREE_ENDPOINT;
+  costUsd: 0;
+  limit: number;
+  totalCampaigns: number;
+  processedCount: number;
+  enrichedCampaignCount: number;
+  unavailableCampaignCount?: number;
+  skippedAlreadyEnrichedCount: number;
+  skippedUnavailableCount?: number;
+  skippedNoAdIdsCount: number;
+  remainingUnenrichedCount: number;
+  quotaReached: boolean;
+  quotaMessage: string | null;
+  results: BatchEnrichCampaignItemResult[];
+  campaigns: CampaignRecord[];
   warnings: string[];
 }
 
@@ -468,7 +631,21 @@ export async function fetchAdEuDsaDetails(
     );
   }
 
+  if (res.status === 429 || res.status === 402) {
+    throw new TregFreeQuotaExceededError(
+      `Treg free daily EU DSA quota reached (HTTP ${res.status}). Stopped gracefully with $0.00 spent.`,
+      res.status
+    );
+  }
+
   if (res.status === 401 || res.status === 403) {
+    const safeSnippet = redactSecretValue(res.text || "", secret.plaintext);
+    if (res.status === 403 && matchesFreeQuotaErrorText(safeSnippet)) {
+      throw new TregFreeQuotaExceededError(
+        `Treg free daily EU DSA quota reached (HTTP 403). Stopped gracefully with $0.00 spent.`,
+        403
+      );
+    }
     throw new TregPolicyError(
       "TOKEN_NOT_CONFIGURED",
       `Treg rejected credentials (HTTP ${res.status}). Check your Treg token in Settings.`,
@@ -477,6 +654,13 @@ export async function fetchAdEuDsaDetails(
   }
 
   if (!res.ok) {
+    const safeSnippet = redactSecretValue(res.text || "", secret.plaintext);
+    if (matchesFreeQuotaErrorText(safeSnippet)) {
+      throw new TregFreeQuotaExceededError(
+        `Treg free daily EU DSA quota reached (HTTP ${res.status}). Stopped gracefully with $0.00 spent.`,
+        res.status
+      );
+    }
     throw new Error(
       `Treg free EU DSA lookup returned HTTP ${res.status}. Try again later (daily free tier may be rate-limited).`
     );
@@ -486,6 +670,46 @@ export async function fetchAdEuDsaDetails(
     throw new Error(
       "Treg EU DSA lookup returned a truncated or unexpected binary response."
     );
+  }
+
+  // Detect HTTP 200 JSON error envelopes (including nested error objects & snake_case error codes)
+  // BEFORE parsing or caching successful ad details!
+  const cleanProbe = redactSecretValue(res.text || "", secret.plaintext);
+  try {
+    const maybeObj = JSON.parse(cleanProbe);
+    if (isPlainObject(maybeObj)) {
+      const bodyProbe = isPlainObject(maybeObj.body) ? maybeObj.body : maybeObj;
+      const hasAnyData =
+        isPlainObject(bodyProbe.aaa_info) ||
+        isPlainObject(bodyProbe.eu_transparency) ||
+        isPlainObject(bodyProbe.snapshot) ||
+        isPlainObject(maybeObj.aaa_info) ||
+        isPlainObject(maybeObj.eu_transparency) ||
+        isPlainObject(maybeObj.snapshot);
+      if (!hasAnyData) {
+        const signals = collectEnvelopeErrorSignals(maybeObj, false);
+        const combinedErr = [...new Set(signals.messages)].join(" — ");
+        if (signals.quotaStatusHit || matchesFreeQuotaErrorText(combinedErr)) {
+          throw new TregFreeQuotaExceededError(
+            `Treg free daily EU DSA quota reached (${(combinedErr || "quota exceeded").slice(0, 160)}). Stopped gracefully with $0.00 spent.`,
+            429
+          );
+        }
+        if (signals.hasExplicitErrorField && combinedErr) {
+          throw new Error(
+            `Treg free EU DSA lookup returned an error: ${combinedErr.slice(0, 160)}`
+          );
+        }
+      }
+    }
+  } catch (err) {
+    if (err instanceof TregFreeQuotaExceededError) {
+      throw err;
+    }
+    if (err instanceof Error && err.message.startsWith("Treg free EU DSA lookup returned an error:")) {
+      throw err;
+    }
+    // Let parseTregAdDetailsPayload handle invalid JSON normally
   }
 
   const details = parseTregAdDetailsPayload(res.text, cleanId, secret.plaintext);
@@ -524,6 +748,33 @@ export async function fetchAdEuDsaDetails(
   };
 }
 
+function selectCampaignEnrichCandidates(ads: CampaignAdCard[]): CampaignAdCard[] {
+  const clusters = deduplicateCampaignAds(ads);
+  const candidates: CampaignAdCard[] = [];
+  const seenIds = new Set<string>();
+  const prioritizedClusters = [...clusters].sort((a, b) => {
+    const aElig = a.representative.isEuDsaEligible === false ? 1 : 0;
+    const bElig = b.representative.isEuDsaEligible === false ? 1 : 0;
+    if (aElig !== bElig) return aElig - bElig;
+    const rankA = a.bestImpressionRank ?? Number.POSITIVE_INFINITY;
+    const rankB = b.bestImpressionRank ?? Number.POSITIVE_INFINITY;
+    if (rankA !== rankB) return rankA - rankB;
+    return b.variantCount - a.variantCount;
+  });
+
+  for (const cluster of prioritizedClusters) {
+    if (candidates.length >= MAX_ENRICH_ADS_PER_CAMPAIGN) break;
+    const rep =
+      cluster.variants.find((v) => v.adArchiveId && !seenIds.has(v.adArchiveId)) ||
+      null;
+    if (rep && rep.adArchiveId) {
+      seenIds.add(rep.adArchiveId);
+      candidates.push(rep);
+    }
+  }
+  return candidates;
+}
+
 /**
  * Enriches up to the top 3 unique ads in a Campaign Folder via the free daily EU DSA endpoint,
  * caches 24h in SQLite, persists onto `campaigns.ads_json`, and updates `campaigns.estimated_reach`
@@ -558,31 +809,7 @@ export async function enrichCampaignEuReach(
   if (!existing) return null;
 
   const currentAds = sanitizeAdsArray(safeJsonParse(existing.adsJson, []));
-  const clusters = deduplicateCampaignAds(currentAds);
-
-  // Pick up to top 3 unique creative clusters with a valid adArchiveId
-  const candidates: CampaignAdCard[] = [];
-  const seenIds = new Set<string>();
-  const prioritizedClusters = [...clusters].sort((a, b) => {
-    const aElig = a.representative.isEuDsaEligible === false ? 1 : 0;
-    const bElig = b.representative.isEuDsaEligible === false ? 1 : 0;
-    if (aElig !== bElig) return aElig - bElig;
-    const rankA = a.bestImpressionRank ?? Number.POSITIVE_INFINITY;
-    const rankB = b.bestImpressionRank ?? Number.POSITIVE_INFINITY;
-    if (rankA !== rankB) return rankA - rankB;
-    return b.variantCount - a.variantCount;
-  });
-
-  for (const cluster of prioritizedClusters) {
-    if (candidates.length >= MAX_ENRICH_ADS_PER_CAMPAIGN) break;
-    const rep =
-      cluster.variants.find((v) => v.adArchiveId && !seenIds.has(v.adArchiveId)) ||
-      null;
-    if (rep && rep.adArchiveId) {
-      seenIds.add(rep.adArchiveId);
-      candidates.push(rep);
-    }
-  }
+  const candidates = selectCampaignEnrichCandidates(currentAds);
 
   if (candidates.length === 0) {
     throw new Error(
@@ -591,13 +818,18 @@ export async function enrichCampaignEuReach(
   }
 
   const enrichedById = new Map<string, ParsedAdEuDsaDetails>();
+  let attemptedCount = 0;
   let enrichedCount = 0;
+  let unavailableCount = 0;
   let cachedCount = 0;
   let failedCount = 0;
+  let quotaReached = false;
+  let quotaMessage: string | null = null;
   const warnings: string[] = [];
 
   for (const ad of candidates) {
     const adId = ad.adArchiveId!;
+    attemptedCount++;
     try {
       const res = await fetchAdEuDsaDetails(adId, {
         ...deps,
@@ -605,8 +837,15 @@ export async function enrichCampaignEuReach(
         domain: brandRows[0].domain,
       });
       enrichedById.set(adId, res.details);
-      enrichedCount++;
       if (res.cached) cachedCount++;
+      if (hasUsableEuData(res.details)) {
+        enrichedCount++;
+      } else {
+        unavailableCount++;
+        warnings.push(
+          `Ad ${adId}: No EU DSA reach or transparency data returned by free endpoint.`
+        );
+      }
     } catch (err) {
       // Auth/vault policy errors should abort immediately so user gets actionable feedback
       if (
@@ -616,6 +855,12 @@ export async function enrichCampaignEuReach(
         throw err;
       }
       failedCount++;
+      if (err instanceof TregFreeQuotaExceededError) {
+        quotaReached = true;
+        quotaMessage = err.message;
+        warnings.push(`Ad ${adId}: ${err.message}`);
+        break;
+      }
       warnings.push(
         `Ad ${adId}: ${err instanceof Error ? err.message : "EU DSA lookup failed"}`
       );
@@ -630,7 +875,9 @@ export async function enrichCampaignEuReach(
 
     return {
       ...ad,
-      ...(details.euTotalReach !== null ? { euTotalReach: details.euTotalReach } : {}),
+      ...(details.euTotalReach !== null && details.euTotalReach !== undefined
+        ? { euTotalReach: details.euTotalReach }
+        : {}),
       ...(details.euTargetSummary ? { euTargetSummary: details.euTargetSummary } : {}),
       ...(details.euDemographics ? { euDemographics: details.euDemographics } : {}),
       displayFormat: ad.displayFormat || details.displayFormat || undefined,
@@ -645,12 +892,20 @@ export async function enrichCampaignEuReach(
     };
   });
 
-  // Compute total confirmed EU reach across unique clusters to update campaigns.estimated_reach if unlocked
+  // Compute total confirmed EU reach across unique clusters (preserving explicit 0 reach)
   const updatedClusters = deduplicateCampaignAds(updatedAds);
-  const totalReach = updatedClusters.reduce(
-    (sum, c) => sum + (typeof c.euTotalReach === "number" && c.euTotalReach > 0 ? c.euTotalReach : 0),
-    0
-  );
+  let totalReach = 0;
+  let hasNumericReach = false;
+  for (const c of updatedClusters) {
+    if (
+      typeof c.euTotalReach === "number" &&
+      Number.isFinite(c.euTotalReach) &&
+      c.euTotalReach >= 0
+    ) {
+      totalReach += c.euTotalReach;
+      hasNumericReach = true;
+    }
+  }
 
   const lockedFields = safeJsonParse<CampaignLockableField[]>(
     existing.lockedFieldsJson,
@@ -660,7 +915,7 @@ export async function enrichCampaignEuReach(
   let updatedEstimatedReach = false;
   let nextEstimatedReach = existing.estimatedReach;
 
-  if (totalReach > 0 && !isReachLocked) {
+  if (hasNumericReach && !isReachLocked) {
     nextEstimatedReach = `${formatCompactNumber(totalReach)} EU reach`;
     updatedEstimatedReach = true;
   }
@@ -681,11 +936,344 @@ export async function enrichCampaignEuReach(
 
   return {
     campaign: updatedCampaign,
-    attemptedCount: candidates.length,
+    attemptedCount,
     enrichedCount,
+    unavailableCount,
     cachedCount,
     failedCount,
     updatedEstimatedReach,
+    quotaReached,
+    quotaMessage,
+    warnings,
+  };
+}
+
+export function isCampaignEuReachEnriched(
+  campaign: Pick<CampaignRecord, "ads">
+): boolean {
+  return (campaign.ads || []).some(
+    (ad) =>
+      (typeof ad.euTotalReach === "number" &&
+        Number.isFinite(ad.euTotalReach) &&
+        ad.euTotalReach >= 0) ||
+      Boolean(ad.euTargetSummary) ||
+      Boolean(ad.euDemographics)
+  );
+}
+
+function getCampaignBestImpressionRank(campaign: Pick<CampaignRecord, "ads">): number {
+  let best = Number.POSITIVE_INFINITY;
+  for (const ad of campaign.ads || []) {
+    if (
+      typeof ad.impressionRank === "number" &&
+      Number.isFinite(ad.impressionRank) &&
+      ad.impressionRank > 0 &&
+      ad.impressionRank < best
+    ) {
+      best = ad.impressionRank;
+    }
+  }
+  return best;
+}
+
+function computeCampaignTotalEuReach(campaign: Pick<CampaignRecord, "ads">): number | null {
+  const clusters = deduplicateCampaignAds(campaign.ads || []);
+  let sum = 0;
+  let count = 0;
+  for (const cluster of clusters) {
+    if (
+      typeof cluster.euTotalReach === "number" &&
+      Number.isFinite(cluster.euTotalReach) &&
+      cluster.euTotalReach >= 0
+    ) {
+      sum += cluster.euTotalReach;
+      count++;
+    }
+  }
+  return count > 0 ? sum : null;
+}
+
+async function loadCachedUnavailableAdIds(
+  adIds: string[],
+  db: AppDb
+): Promise<Set<string>> {
+  const uniqueIds = [...new Set(adIds.map((id) => id.trim()).filter(Boolean))];
+  if (uniqueIds.length === 0) return new Set();
+
+  const keyToId = new Map<string, string>();
+  for (const id of uniqueIds) {
+    keyToId.set(makeAdDetailsCacheKey(id), id);
+  }
+
+  const nowIso = new Date().toISOString();
+  const cachedRows = await db
+    .select({
+      cacheKey: collectorCache.cacheKey,
+      payloadJson: collectorCache.payloadJson,
+    })
+    .from(collectorCache)
+    .where(
+      and(
+        inArray(collectorCache.cacheKey, [...keyToId.keys()]),
+        gt(collectorCache.expiresAt, nowIso)
+      )
+    );
+
+  const unavailable = new Set<string>();
+  for (const row of cachedRows) {
+    const adId = keyToId.get(row.cacheKey);
+    if (!adId) continue;
+    const parsed = safeJsonParse<ParsedAdEuDsaDetails | null>(
+      row.payloadJson,
+      null
+    );
+    if (parsed && typeof parsed === "object" && parsed.adArchiveId === adId && !hasUsableEuData(parsed)) {
+      unavailable.add(adId);
+    }
+  }
+  return unavailable;
+}
+
+/**
+ * Batch free EU DSA reach helper for a brand's campaign folders.
+ * - Uses ONLY the free daily Treg endpoint (`TREG_AD_DETAILS_FREE_ENDPOINT`, $0.00).
+ * - Never falls back to paid endpoints.
+ * - Skips already-enriched campaigns, campaigns without Meta Ad Archive IDs, and
+ *   campaigns whose candidate ads already returned empty/unavailable EU data within cache TTL.
+ * - Enriches up to `limit` unenriched campaigns (default 3, clamped to 1..10).
+ * - Stops gracefully if the daily free quota is reached.
+ */
+export async function enrichBrandCampaignsEuReachBatch(
+  projectId: string,
+  brandId: string,
+  options: { limit?: number } = {},
+  deps: VaultOptions & { fetchOptions?: SafeFetchOptions; db?: AppDb } = {}
+): Promise<EnrichBrandCampaignsEuReachBatchResult | null> {
+  const db = deps.db || getDb();
+
+  const brandRows = await db
+    .select({ id: projectBrands.id, domain: projectBrands.domain })
+    .from(projectBrands)
+    .where(
+      and(
+        eq(projectBrands.id, brandId),
+        eq(projectBrands.projectId, projectId)
+      )
+    )
+    .limit(1);
+  if (!brandRows[0]) return null;
+
+  const rawLimit =
+    options.limit === undefined ? DEFAULT_BATCH_ENRICH_LIMIT : options.limit;
+  if (typeof rawLimit !== "number" || !Number.isFinite(rawLimit)) {
+    throw new Error(
+      `Batch limit must be an integer between 1 and ${MAX_BATCH_ENRICH_LIMIT}.`
+    );
+  }
+  const limit = Math.max(
+    1,
+    Math.min(MAX_BATCH_ENRICH_LIMIT, Math.trunc(rawLimit))
+  );
+
+  const allCampaigns = (await listBrandCampaigns(projectId, brandId, db)) || [];
+  const results: BatchEnrichCampaignItemResult[] = [];
+  const warnings: string[] = [];
+
+  // Preload cached empty/unavailable ad lookups so batches advance past empty responses until cache expiry
+  const candidateIdsByCampaign = new Map<string, string[]>();
+  const allCandidateAdIds: string[] = [];
+  for (const camp of allCampaigns) {
+    const cands = selectCampaignEnrichCandidates(camp.ads)
+      .map((a) => a.adArchiveId?.trim())
+      .filter((id): id is string => Boolean(id));
+    candidateIdsByCampaign.set(camp.id, cands);
+    allCandidateAdIds.push(...cands);
+  }
+  const cachedUnavailableIds = await loadCachedUnavailableAdIds(
+    allCandidateAdIds,
+    db
+  );
+
+  let skippedAlreadyEnrichedCount = 0;
+  let skippedUnavailableCount = 0;
+  let skippedNoAdIdsCount = 0;
+  const unenrichedEligible: CampaignRecord[] = [];
+
+  for (const camp of allCampaigns) {
+    const candIds = candidateIdsByCampaign.get(camp.id) || [];
+    if (candIds.length === 0) {
+      skippedNoAdIdsCount++;
+      results.push({
+        campaignId: camp.id,
+        campaignName: camp.name,
+        status: "skipped_no_ad_ids",
+        attemptedCount: 0,
+        enrichedCount: 0,
+        unavailableCount: 0,
+        cachedCount: 0,
+        failedCount: 0,
+        updatedEstimatedReach: false,
+        euTotalReach: computeCampaignTotalEuReach(camp),
+        warnings: [],
+      });
+      continue;
+    }
+
+    if (isCampaignEuReachEnriched(camp)) {
+      skippedAlreadyEnrichedCount++;
+      results.push({
+        campaignId: camp.id,
+        campaignName: camp.name,
+        status: "skipped_already_enriched",
+        attemptedCount: 0,
+        enrichedCount: 0,
+        unavailableCount: 0,
+        cachedCount: 0,
+        failedCount: 0,
+        updatedEstimatedReach: false,
+        euTotalReach: computeCampaignTotalEuReach(camp),
+        warnings: [],
+      });
+      continue;
+    }
+
+    if (candIds.every((id) => cachedUnavailableIds.has(id))) {
+      skippedUnavailableCount++;
+      results.push({
+        campaignId: camp.id,
+        campaignName: camp.name,
+        status: "skipped_cached_unavailable",
+        attemptedCount: 0,
+        enrichedCount: 0,
+        unavailableCount: candIds.length,
+        cachedCount: candIds.length,
+        failedCount: 0,
+        updatedEstimatedReach: false,
+        euTotalReach: null,
+        warnings: [],
+      });
+      continue;
+    }
+
+    unenrichedEligible.push(camp);
+  }
+
+  // Prioritize active campaigns with EU DSA eligible ads, best impression rank, and most ads
+  unenrichedEligible.sort((a, b) => {
+    const activeDiff =
+      Number(b.status === "active") - Number(a.status === "active");
+    if (activeDiff !== 0) return activeDiff;
+    const aElig = a.ads.some((ad) => ad.isEuDsaEligible !== false) ? 1 : 0;
+    const bElig = b.ads.some((ad) => ad.isEuDsaEligible !== false) ? 1 : 0;
+    if (bElig !== aElig) return bElig - aElig;
+    const rankDiff =
+      getCampaignBestImpressionRank(a) - getCampaignBestImpressionRank(b);
+    if (rankDiff !== 0) return rankDiff;
+    if (b.ads.length !== a.ads.length) return b.ads.length - a.ads.length;
+    return a.name.localeCompare(b.name);
+  });
+
+  const toProcess = unenrichedEligible.slice(0, limit);
+  let processedCount = 0;
+  let enrichedCampaignCount = 0;
+  let unavailableCampaignCount = 0;
+  let quotaReached = false;
+  let quotaMessage: string | null = null;
+
+  for (const camp of toProcess) {
+    processedCount++;
+    const res = await enrichCampaignEuReach(projectId, brandId, camp.id, {
+      ...deps,
+      db,
+    });
+    if (!res) continue;
+
+    if (res.warnings.length > 0) {
+      warnings.push(...res.warnings);
+    }
+
+    const totalReach = computeCampaignTotalEuReach(res.campaign);
+    if (res.enrichedCount > 0) {
+      enrichedCampaignCount++;
+    } else if ((res.unavailableCount ?? 0) > 0 && res.failedCount === 0 && !res.quotaReached) {
+      unavailableCampaignCount++;
+    }
+
+    if (res.quotaReached) {
+      quotaReached = true;
+      quotaMessage =
+        res.quotaMessage ||
+        "Daily free EU DSA quota reached. Stopped gracefully with $0.00 spent.";
+      results.push({
+        campaignId: camp.id,
+        campaignName: res.campaign.name,
+        status: res.enrichedCount > 0 ? "enriched" : "stopped_quota",
+        attemptedCount: res.attemptedCount,
+        enrichedCount: res.enrichedCount,
+        unavailableCount: res.unavailableCount ?? 0,
+        cachedCount: res.cachedCount,
+        failedCount: res.failedCount,
+        updatedEstimatedReach: res.updatedEstimatedReach,
+        euTotalReach: totalReach,
+        warnings: res.warnings,
+      });
+      break;
+    }
+
+    const itemStatus: BatchEnrichCampaignItemResult["status"] =
+      res.enrichedCount > 0
+        ? "enriched"
+        : (res.unavailableCount ?? 0) > 0 && res.failedCount === 0
+          ? "unavailable"
+          : "failed";
+
+    results.push({
+      campaignId: camp.id,
+      campaignName: res.campaign.name,
+      status: itemStatus,
+      attemptedCount: res.attemptedCount,
+      enrichedCount: res.enrichedCount,
+      unavailableCount: res.unavailableCount ?? 0,
+      cachedCount: res.cachedCount,
+      failedCount: res.failedCount,
+      updatedEstimatedReach: res.updatedEstimatedReach,
+      euTotalReach: totalReach,
+      warnings: res.warnings,
+    });
+  }
+
+  const finalCampaigns =
+    (await listBrandCampaigns(projectId, brandId, db)) || [];
+  const finalUnavailableIds = await loadCachedUnavailableAdIds(
+    allCandidateAdIds,
+    db
+  );
+  const remainingUnenrichedCount = finalCampaigns.filter((c) => {
+    const cands = selectCampaignEnrichCandidates(c.ads)
+      .map((a) => a.adArchiveId?.trim())
+      .filter((id): id is string => Boolean(id));
+    if (cands.length === 0) return false;
+    if (isCampaignEuReachEnriched(c)) return false;
+    if (cands.every((id) => finalUnavailableIds.has(id))) return false;
+    return true;
+  }).length;
+
+  return {
+    endpoint: TREG_AD_DETAILS_FREE_ENDPOINT,
+    costUsd: 0,
+    limit,
+    totalCampaigns: allCampaigns.length,
+    processedCount,
+    enrichedCampaignCount,
+    unavailableCampaignCount,
+    skippedAlreadyEnrichedCount,
+    skippedUnavailableCount,
+    skippedNoAdIdsCount,
+    remainingUnenrichedCount,
+    quotaReached,
+    quotaMessage,
+    results,
+    campaigns: finalCampaigns,
     warnings,
   };
 }

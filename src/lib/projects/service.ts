@@ -458,6 +458,42 @@ export async function validateAndNormalizeOfferUrls(
   return normalized;
 }
 
+function normalizeTopicKeywordList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const cleaned = item.trim().replace(/\s+/g, " ").slice(0, 80);
+    if (!cleaned) continue;
+    const key = cleaned
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "");
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length >= 50) break;
+  }
+  return out;
+}
+
+export function normalizeAdTopicFilter(
+  raw: BrandOverrides["adTopicFilter"] | unknown
+): { includeKeywords: string[]; excludeKeywords: string[] } | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("adTopicFilter must be an object with includeKeywords/excludeKeywords arrays or null.");
+  }
+  const obj = raw as Record<string, unknown>;
+  const includeKeywords = normalizeTopicKeywordList(obj.includeKeywords);
+  const excludeKeywords = normalizeTopicKeywordList(obj.excludeKeywords);
+  if (includeKeywords.length === 0 && excludeKeywords.length === 0) {
+    return null;
+  }
+  return { includeKeywords, excludeKeywords };
+}
+
 export async function listProjects(db: AppDb = getDb()): Promise<ProjectSummary[]> {
   const allProjects = await db
     .select()
@@ -577,6 +613,11 @@ export async function createProject(
       }
     }
 
+    const normalizedAdTopicFilter =
+      entry.overrides && "adTopicFilter" in entry.overrides
+        ? normalizeAdTopicFilter(entry.overrides.adTopicFilter)
+        : undefined;
+
     const overrides: BrandOverrides = {
       ...(entry.overrides || {}),
       ...(entry.hintedOfferPaths?.length
@@ -584,6 +625,9 @@ export async function createProject(
         : {}),
       ...(normalizedEntryUrl !== undefined ? { entryUrl: normalizedEntryUrl } : {}),
       ...(normalizedOfferUrls !== undefined ? { offerUrls: normalizedOfferUrls } : {}),
+      ...(normalizedAdTopicFilter !== undefined
+        ? { adTopicFilter: normalizedAdTopicFilter }
+        : {}),
     };
 
     preparedBrands.push({ domain, name, aliases, overrides });
@@ -954,6 +998,10 @@ export async function updateBrandOverrides(
       throw new Error(extracted.error);
     }
     merged.metaPageId = extracted.pageId;
+  }
+
+  if ("adTopicFilter" in overridesPatch) {
+    merged.adTopicFilter = normalizeAdTopicFilter(overridesPatch.adTopicFilter);
   }
 
   await db
