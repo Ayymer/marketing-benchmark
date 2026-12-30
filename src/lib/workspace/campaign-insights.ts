@@ -1,3 +1,4 @@
+import { sanitizeHttpUrl } from "../net/url-sanitize";
 import type {
   EuDemographics,
   EuTargetSummary,
@@ -140,6 +141,129 @@ export interface CampaignPortfolioSummary {
   totalInvestmentEstimate: EuInvestmentEstimate | null;
 }
 
+const AD_TRACKER_HOST_SUFFIXES = [
+  "doubleclick.net",
+  "dartsearch.net",
+  "googleadservices.com",
+  "googlesyndication.com",
+  "adservice.google.com",
+  "google-analytics.com",
+  "facebook.com",
+  "fb.me",
+  "fb.com",
+  "meta.com",
+  "instagram.com",
+  "threads.net",
+  "adnxs.com",
+  "adsrvr.org",
+  "criteo.com",
+  "criteo.net",
+  "taboola.com",
+  "outbrain.com",
+  "adform.net",
+  "smartadserver.com",
+  "sizmek.com",
+  "serving-sys.com",
+  "flashtalking.com",
+  "innovid.com",
+  "mediamath.com",
+  "weborama.fr",
+  "weborama.com",
+  "eulerian.net",
+  "commander1.com",
+  "tagcommander.com",
+  "awin1.com",
+  "tradedoubler.com",
+  "effiliation.com",
+  "linksynergy.com",
+  "adjust.com",
+  "branch.io",
+  "bnc.lt",
+  "app.link",
+  "onelink.me",
+  "appsflyer.com",
+  "bit.ly",
+  "tinyurl.com",
+  "t.co",
+  "ow.ly",
+  "rb.gy",
+  "cutt.ly",
+  "rebrand.ly",
+  "lnkd.in",
+  "goo.gl",
+  "shorturl.at",
+  "buff.ly",
+];
+
+const TRACKER_SUBDOMAIN_PREFIX_RE =
+  /^(?:ad|clk|click|trk|track|tracker|redir|redirect)\./i;
+
+const TRACKER_PATH_RE =
+  /(?:^|\/)(?:ddm\/(?:trackclk|clk|jump|activity)|trackclk|clicktrack|adclick|aclk|pcs\/click|l\.php|clk|redir|redirect|track)(?:\/|$|\?)/i;
+
+const SEMICOLON_TRACKING_RE = /;\s*[a-z0-9_.-]+=/i;
+
+const TRACKING_TOKEN_RE =
+  /\b(?:dc_trk_aid|dc_trk_cid|dc_lat|dc_rdid|utm_source|utm_medium|utm_campaign|utm_term|utm_content|fbclid|gclid|msclkid|click_id|ad_id|adset_id)\b/i;
+
+const GENERIC_CAMPAIGN_TITLES = new Set([
+  "meta",
+  "facebook",
+  "fb",
+  "instagram",
+  "ig",
+  "threads",
+  "meta ads",
+  "facebook ads",
+  "instagram ads",
+  "ad",
+  "ads",
+  "sponsored",
+  "sponsorise",
+  "home",
+  "accueil",
+  "index",
+  "default",
+  "landing",
+  "lp",
+  "redirect",
+  "click",
+  "link",
+  "l",
+  "l php",
+  "untitled",
+  "unknown",
+  "n a",
+  "na",
+  "none",
+  "fr",
+  "en",
+  "de",
+  "es",
+  "it",
+  "page",
+  "view",
+  "details",
+  "web",
+  "site",
+  "app",
+  "go",
+  "out",
+  "track",
+  "promo",
+]);
+
+const DOMAIN_OR_URL_TOKEN_RE =
+  /(?:https?:\/\/)?(?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)(\/[^\s|—–,;<>]*)?/gi;
+
+const LEADING_DECORATION_RE =
+  /^[\s\p{Extended_Pictographic}\p{Emoji_Presentation}\uFE0F\u200D•·*►▶\-–—|:]+/u;
+
+const TRAILING_DECORATION_RE =
+  /[\s\p{Extended_Pictographic}\p{Emoji_Presentation}\uFE0F\u200D.,:;!?…\-–—|:]+$/u;
+
+const HTML_TAG_RE = /<\/?[a-z][^>]*>/gi;
+
 function normalizeCopyKey(text: string | null | undefined): string {
   return String(text || "")
     .toLowerCase()
@@ -148,6 +272,180 @@ function normalizeCopyKey(text: string | null | undefined): string {
     .replace(/[^a-z0-9\s]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+export function normalizeBucketTitleKey(
+  name: string | null | undefined
+): string {
+  const norm = normalizeCopyKey(name);
+  return norm ? norm.replace(/\s+/g, "_") : "general_brand_ads";
+}
+
+function hostMatchesSuffix(host: string, suffix: string): boolean {
+  return host === suffix || host.endsWith(`.${suffix}`);
+}
+
+export function isOpaqueOrNumericToken(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  if (/^[\d\s._-]+$/.test(trimmed)) return true;
+  if (/^[A-Za-z]{1,3}\d{5,}(?:[._-][A-Za-z0-9]+)*$/.test(trimmed)) return true;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmed)) {
+    return true;
+  }
+  if (/^[0-9a-f]{10,}$/i.test(trimmed)) return true;
+  if (!/\s/.test(trimmed) && trimmed.length >= 10) {
+    const digitCount = (trimmed.match(/\d/g) || []).length;
+    if (digitCount >= 5 && /^[A-Za-z0-9._-]+$/.test(trimmed)) return true;
+  }
+  return false;
+}
+
+function isTrackerHostString(host: string): boolean {
+  const cleanHost = host.toLowerCase().replace(/^www\./, "");
+  return (
+    AD_TRACKER_HOST_SUFFIXES.some((suffix) => hostMatchesSuffix(cleanHost, suffix)) ||
+    TRACKER_SUBDOMAIN_PREFIX_RE.test(cleanHost)
+  );
+}
+
+export function containsEmbeddedTrackerHost(
+  text: string | null | undefined
+): boolean {
+  if (!text || typeof text !== "string") return false;
+  DOMAIN_OR_URL_TOKEN_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = DOMAIN_OR_URL_TOKEN_RE.exec(text)) !== null) {
+    const fullToken = match[0];
+    const host = match[1] || "";
+    const pathPart = match[2] || "";
+    if (
+      isTrackerHostString(host) ||
+      (pathPart && TRACKER_PATH_RE.test(pathPart)) ||
+      SEMICOLON_TRACKING_RE.test(fullToken) ||
+      TRACKING_TOKEN_RE.test(fullToken)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Strips HTML-like tags, Meta DCO placeholders, raw URLs, embedded ad-tracker hosts/tokens,
+ * and leading/trailing Unicode emojis cleanly without splitting UTF-16 surrogate pairs.
+ */
+export function sanitizeCampaignFallbackText(
+  raw: string | null | undefined
+): string {
+  if (!raw || typeof raw !== "string") return "";
+  let text = raw
+    .replace(HTML_TAG_RE, " ")
+    .replace(/[<>]/g, " ")
+    .replace(/\{\{[^}]+\}\}/g, " ")
+    .replace(/https?:\/\/\S+/gi, " ")
+    .replace(/\bwww\.\S+/gi, " ");
+
+  // Strip embedded tracker hosts / redirect tokens (e.g. ad.doubleclick.net, l.facebook.com/l.php)
+  text = text.replace(DOMAIN_OR_URL_TOKEN_RE, (fullToken, host: string, pathPart?: string) => {
+    if (
+      isTrackerHostString(host || "") ||
+      (pathPart && TRACKER_PATH_RE.test(pathPart)) ||
+      SEMICOLON_TRACKING_RE.test(fullToken) ||
+      TRACKING_TOKEN_RE.test(fullToken)
+    ) {
+      return " ";
+    }
+    return fullToken;
+  });
+
+  // Strip semicolon-delimited tracking ID dumps (e.g. B37393574.412345;dc_trk_aid=601234567)
+  text = text.replace(/\S*;\s*[a-z0-9_.-]+=\S*/gi, " ");
+  // Strip stray tracking key=value tokens
+  text = text.replace(
+    /\b(?:dc_trk_aid|dc_trk_cid|dc_lat|dc_rdid|utm_[a-z]+|fbclid|gclid|msclkid|click_id)=\S*/gi,
+    " "
+  );
+
+  // Strip lone/unpaired UTF-16 surrogates if any existed in source input
+  text = text.replace(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
+    ""
+  );
+
+  return text
+    .replace(/\s+/g, " ")
+    .replace(LEADING_DECORATION_RE, "")
+    .replace(TRAILING_DECORATION_RE, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function isAdTrackerOrRedirectUrl(
+  url: string | null | undefined
+): boolean {
+  const safe = sanitizeHttpUrl(url);
+  if (!safe) return false;
+  try {
+    const parsed = new URL(safe);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
+    if (isTrackerHostString(host)) {
+      return true;
+    }
+    const pathAndQuery = `${parsed.pathname}${parsed.search}`;
+    if (
+      TRACKER_PATH_RE.test(parsed.pathname) ||
+      SEMICOLON_TRACKING_RE.test(parsed.pathname) ||
+      TRACKING_TOKEN_RE.test(parsed.pathname) ||
+      SEMICOLON_TRACKING_RE.test(pathAndQuery)
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+export function isCleanCampaignTitleCandidate(
+  raw: string | null | undefined
+): boolean {
+  if (!raw || typeof raw !== "string") return false;
+  const trimmed = raw.trim().replace(/\s+/g, " ");
+  if (trimmed.length < 3) return false;
+  if (HTML_TAG_RE.test(trimmed)) {
+    HTML_TAG_RE.lastIndex = 0;
+    return false;
+  }
+  HTML_TAG_RE.lastIndex = 0;
+  if (/\{\{[^}]+\}\}/.test(trimmed)) return false;
+  if (/https?:\/\//i.test(trimmed) || /\bwww\./i.test(trimmed)) return false;
+  if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/.*)?$/i.test(trimmed)) return false;
+  if (containsEmbeddedTrackerHost(trimmed)) return false;
+  if (
+    trimmed.includes(";") ||
+    SEMICOLON_TRACKING_RE.test(trimmed) ||
+    TRACKING_TOKEN_RE.test(trimmed) ||
+    /\b[a-z0-9_-]{2,}=[^\s]*/i.test(trimmed)
+  ) {
+    return false;
+  }
+  if (isOpaqueOrNumericToken(trimmed)) return false;
+
+  const norm = normalizeCopyKey(trimmed);
+  if (!norm || norm.length < 3) return false;
+  if (/^\d[\d\s]*$/.test(norm)) return false;
+  if (GENERIC_CAMPAIGN_TITLES.has(norm)) return false;
+
+  const words = norm.split(" ").filter(Boolean);
+  if (
+    words.length > 0 &&
+    words.every((w) => isOpaqueOrNumericToken(w) || GENERIC_CAMPAIGN_TITLES.has(w))
+  ) {
+    return false;
+  }
+
+  return true;
 }
 
 function parseValidDateMs(raw: string | null | undefined): number | null {
@@ -174,11 +472,14 @@ function sortByDateAsc(dates: string[]): string[] {
 function pickBestRepresentative(ads: CampaignAdCard[]): CampaignAdCard {
   const scored = ads.map((ad, idx) => {
     let score = 0;
-    if (typeof ad.euTotalReach === "number" && ad.euTotalReach > 0) score += 1000;
+    if (typeof ad.euTotalReach === "number" && Number.isFinite(ad.euTotalReach)) {
+      score += ad.euTotalReach > 0 ? 1000 : 500;
+    }
     if (ad.imageUrls && ad.imageUrls.length > 0) score += 100;
     if (ad.videoPreviewUrl) score += 80;
-    if (ad.landingUrl) score += 40;
-    if (ad.headline) score += 20;
+    if (ad.landingUrl && !isAdTrackerOrRedirectUrl(ad.landingUrl)) score += 40;
+    if (isCleanCampaignTitleCandidate(ad.headline)) score += 20;
+    else if (ad.headline) score += 5;
     if (ad.body) score += 10;
     if (typeof ad.impressionRank === "number" && ad.impressionRank > 0) {
       score += Math.max(0, 50 - ad.impressionRank);

@@ -67,6 +67,10 @@ export interface BrandOverrides {
   appleAppId?: string | null;
   googlePlayId?: string | null;
   metaPageId?: string | null;
+  adTopicFilter?: {
+    includeKeywords?: string[];
+    excludeKeywords?: string[];
+  } | null;
 }
 
 export interface BrandInput {

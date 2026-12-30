@@ -3,6 +3,15 @@ import { z } from "zod";
 import { SsrfBlockedError } from "@/lib/net/ssrf";
 import { updateBrandOverrides } from "@/lib/projects/service";
 
+const adTopicFilterSchema = z
+  .object({
+    includeKeywords: z.array(z.string().max(80)).max(50).optional(),
+    excludeKeywords: z.array(z.string().max(80)).max(50).optional(),
+  })
+  .strict()
+  .nullable()
+  .optional();
+
 const overridesSchema = z.object({
   entryUrl: z.string().max(500).nullable().optional(),
   legalEntityId: z.string().max(32).nullable().optional(),
@@ -10,6 +19,7 @@ const overridesSchema = z.object({
   appleAppId: z.string().max(32).nullable().optional(),
   googlePlayId: z.string().max(120).nullable().optional(),
   metaPageId: z.string().max(1000).nullable().optional(),
+  adTopicFilter: adTopicFilterSchema,
 });
 
 export async function PATCH(
