@@ -25,6 +25,7 @@ import {
   assertAllowlistedTregEndpoint,
   assertTregOriginUrl,
   microToUsd,
+  SCRAPECREATORS_TREG_ENDPOINT,
   TREG_ALLOWED_ORIGIN,
   TregPolicyError,
   verifyFreshTregPrice,
@@ -33,6 +34,7 @@ import {
 import type {
   BrandOverrides,
   ObservationLink,
+  PaidAdSampleItem,
   PaidAdsValue,
   RunInputsSnapshot,
 } from "../types";
@@ -41,6 +43,8 @@ const APPROVAL_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const PAID_OP_LEASE_MS = 2 * 60 * 1000; // 2 minutes cross-worker in_flight lease
 const MAX_COMPLETE_AD_IDS = 5000;
+export const MAX_SAMPLE_ADS = 100;
+export const TREG_CALL_MAX_BYTES = 1_500_000;
 
 // In-process deduplication keyed strictly by validated `approvalTokenId`
 // (token is ALWAYS validated BEFORE checking or joining this map).
@@ -504,10 +508,118 @@ export class InvalidTregPayloadError extends Error {
   }
 }
 
+function isPlainObj(val: unknown): val is Record<string, unknown> {
+  return Boolean(val) && typeof val === "object" && !Array.isArray(val);
+}
+
+function isTemplatePlaceholder(val: string): boolean {
+  const trimmed = val.trim();
+  return /^\{\{[^}]+\}\}$/.test(trimmed);
+}
+
+function pickCleanText(candidates: unknown[]): string {
+  let fallback = "";
+  for (const raw of candidates) {
+    if (typeof raw !== "string") continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (!isTemplatePlaceholder(trimmed)) {
+      return trimmed;
+    }
+    if (!fallback) fallback = trimmed;
+  }
+  return fallback;
+}
+
+export function extractMediaFromAdSnapshot(
+  snapshot: Record<string, unknown> | null
+): {
+  displayFormat: string | null;
+  imageUrls: string[];
+  videoPreviewUrl: string | null;
+  landingUrl: string | null;
+} {
+  if (!snapshot) {
+    return {
+      displayFormat: null,
+      imageUrls: [],
+      videoPreviewUrl: null,
+      landingUrl: null,
+    };
+  }
+
+  const displayFormat =
+    typeof snapshot.display_format === "string" && snapshot.display_format.trim()
+      ? snapshot.display_format.trim().slice(0, 40)
+      : null;
+
+  const cards = Array.isArray(snapshot.cards) ? snapshot.cards.filter(isPlainObj) : [];
+  const images = Array.isArray(snapshot.images) ? snapshot.images : [];
+  const videos = Array.isArray(snapshot.videos) ? snapshot.videos.filter(isPlainObj) : [];
+
+  const imageSet = new Set<string>();
+  const addImage = (raw: unknown) => {
+    if (typeof raw !== "string" || imageSet.size >= 8) return;
+    const safe = sanitizeHttpUrl(raw);
+    if (safe) imageSet.add(safe);
+  };
+
+  for (const card of cards) {
+    addImage(card.resized_image_url);
+    if (imageSet.size < 8 && !card.resized_image_url) {
+      addImage(card.original_image_url);
+    }
+  }
+  for (const img of images) {
+    if (typeof img === "string") {
+      addImage(img);
+    } else if (isPlainObj(img)) {
+      addImage(img.resized_image_url || img.original_image_url || img.url);
+    }
+  }
+
+  let videoPreviewUrl: string | null = null;
+  const pickVideoPreview = (raw: unknown) => {
+    if (videoPreviewUrl || typeof raw !== "string") return;
+    const safe = sanitizeHttpUrl(raw);
+    if (safe) videoPreviewUrl = safe;
+  };
+  for (const card of cards) {
+    pickVideoPreview(card.video_preview_image_url);
+  }
+  for (const vid of videos) {
+    pickVideoPreview(vid.video_preview_image_url || vid.thumbnail_url);
+  }
+  pickVideoPreview(snapshot.video_preview_image_url);
+
+  let landingUrl: string | null = null;
+  const candidateLinks: unknown[] = [snapshot.link_url];
+  for (const card of cards) {
+    candidateLinks.push(card.link_url);
+  }
+  for (const link of candidateLinks) {
+    if (typeof link !== "string") continue;
+    const safe = sanitizeHttpUrl(link);
+    if (safe) {
+      landingUrl = safe;
+      break;
+    }
+  }
+
+  return {
+    displayFormat,
+    imageUrls: [...imageSet],
+    videoPreviewUrl,
+    landingUrl,
+  };
+}
+
 /**
- * Strictly parses and validates Treg / Virlo live Meta advertiser payload.
+ * Strictly parses and validates Treg / Virlo & ScrapeCreators live Meta advertiser payloads.
  * Preserves Virlo fields (`creatives[]`, `publisher_platforms`, `started_at`, `url`,
- * `advertiser.platform_data.ad_count`, `pagination.next_cursor`/`has_more`).
+ * `advertiser.platform_data.ad_count`, `pagination.next_cursor`/`has_more`) AND ScrapeCreators
+ * fields (`results[]`, `collation_id`, `collation_count`, `start_date_string`, `is_aaa_eligible`,
+ * `snapshot.display_format`, `snapshot.cards[]`, `snapshot.images[]`, `snapshot.videos[]`).
  * Throws `InvalidTregPayloadError` on malformed/unexpected JSON instead of silently
  * returning an empty zero-ad `ok` snapshot.
  */
@@ -519,6 +631,8 @@ export function parseTregAdvertiserPayload(
   options: {
     secretToRedact?: string | null;
     costSource?: "provider_header" | "estimated_from_quote" | "cache" | "none";
+    endpoint?: string;
+    sortedByImpressions?: boolean;
   } = {}
 ): PaidAdsValue {
   // Redact secret material on the FULL raw body BEFORE parsing
@@ -544,17 +658,26 @@ export function parseTregAdvertiserPayload(
   }
 
   const parsed = parsedRaw as Record<string, unknown>;
-  const outputObj =
-    parsed.output && typeof parsed.output === "object" && !Array.isArray(parsed.output)
-      ? (parsed.output as Record<string, unknown>)
-      : undefined;
+  const bodyContainer = isPlainObj(parsed.body) ? parsed.body : undefined;
+  const outputObj = isPlainObj(parsed.output) ? parsed.output : undefined;
 
   // Strictly require an explicit array of ads in a recognized container field
   let rawAds: unknown[] | null = null;
+  let fromResultsContainer = false;
   if (Array.isArray(parsed.ads)) rawAds = parsed.ads;
   else if (Array.isArray(parsed.data)) rawAds = parsed.data;
-  else if (Array.isArray(parsed.results)) rawAds = parsed.results;
-  else if (outputObj && Array.isArray(outputObj.ads)) rawAds = outputObj.ads;
+  else if (Array.isArray(parsed.results)) {
+    rawAds = parsed.results;
+    fromResultsContainer = true;
+  } else if (bodyContainer && Array.isArray(bodyContainer.results)) {
+    rawAds = bodyContainer.results;
+    fromResultsContainer = true;
+  } else if (outputObj && Array.isArray(outputObj.ads)) {
+    rawAds = outputObj.ads;
+  } else if (outputObj && Array.isArray(outputObj.results)) {
+    rawAds = outputObj.results;
+    fromResultsContainer = true;
+  }
 
   if (rawAds === null) {
     throw new InvalidTregPayloadError(
@@ -571,25 +694,28 @@ export function parseTregAdvertiserPayload(
   }
 
   const paginationObj = (
-    (parsed.pagination && typeof parsed.pagination === "object"
+    (isPlainObj(parsed.pagination)
       ? parsed.pagination
-      : parsed.paging && typeof parsed.paging === "object"
+      : isPlainObj(parsed.paging)
         ? parsed.paging
-        : {}) as Record<string, unknown>
+        : isPlainObj(bodyContainer?.pagination)
+          ? bodyContainer.pagination
+          : {}) as Record<string, unknown>
   );
-  const advertiserObj = (
-    parsed.advertiser && typeof parsed.advertiser === "object" ? parsed.advertiser : {}
-  ) as Record<string, unknown>;
+  const advertiserObj = (isPlainObj(parsed.advertiser) ? parsed.advertiser : {}) as Record<
+    string,
+    unknown
+  >;
   const advertiserPlatformData = (
-    advertiserObj.platform_data && typeof advertiserObj.platform_data === "object"
-      ? advertiserObj.platform_data
-      : {}
+    isPlainObj(advertiserObj.platform_data) ? advertiserObj.platform_data : {}
   ) as Record<string, unknown>;
 
   const nextCursor =
     (typeof parsed.next_cursor === "string" && parsed.next_cursor) ||
     (typeof paginationObj.next_cursor === "string" && paginationObj.next_cursor) ||
     (typeof parsed.cursor === "string" && parsed.cursor) ||
+    (typeof bodyContainer?.cursor === "string" && bodyContainer.cursor) ||
+    (typeof bodyContainer?.next_cursor === "string" && bodyContainer.next_cursor) ||
     (typeof paginationObj.next === "string" ? "has_next" : null) ||
     null;
 
@@ -600,20 +726,30 @@ export function parseTregAdvertiserPayload(
         ? parsed.count
         : typeof parsed.active_ad_count === "number" && Number.isFinite(parsed.active_ad_count)
           ? parsed.active_ad_count
-          : typeof advertiserPlatformData.ad_count === "number" &&
-              Number.isFinite(advertiserPlatformData.ad_count)
-            ? advertiserPlatformData.ad_count
-            : rawAds.length;
+          : typeof parsed.search_results_count === "number" &&
+              Number.isFinite(parsed.search_results_count)
+            ? parsed.search_results_count
+            : typeof bodyContainer?.total_count === "number" &&
+                Number.isFinite(bodyContainer.total_count)
+              ? bodyContainer.total_count
+              : typeof bodyContainer?.search_results_count === "number" &&
+                  Number.isFinite(bodyContainer.search_results_count)
+                ? bodyContainer.search_results_count
+                : typeof advertiserPlatformData.ad_count === "number" &&
+                    Number.isFinite(advertiserPlatformData.ad_count)
+                  ? advertiserPlatformData.ad_count
+                  : rawAds.length;
 
   const hasMore = Boolean(
     parsed.has_more ||
+      bodyContainer?.has_more ||
       paginationObj.has_more ||
       parsed.truncated ||
       nextCursor ||
       reportedTotal > rawAds.length
   );
 
-  // Extract complete stable ad IDs across ALL returned ads (not just the 10-item sample slice)
+  // Extract complete stable ad IDs across ALL returned ads (not just the sample slice)
   const extractedIds: string[] = [];
   let allAdIdsStable = true;
   for (const item of rawAds) {
@@ -638,66 +774,161 @@ export function parseTregAdvertiserPayload(
       ? [...new Set(extractedIds)]
       : null;
 
-  const sampleAds = rawAds.slice(0, 10).map((item) => {
+  const isScrapeCreatorsEndpoint =
+    options.endpoint === SCRAPECREATORS_TREG_ENDPOINT;
+
+  const sampleAds: PaidAdSampleItem[] = rawAds.slice(0, MAX_SAMPLE_ADS).map((item, idx) => {
     const ad = item as Record<string, unknown>;
     const creativesArr = Array.isArray(ad.creatives) ? ad.creatives : [];
     const firstCreative = (
-      creativesArr.find((c) => c && typeof c === "object") || {}
+      creativesArr.find((c) => isPlainObj(c)) || {}
     ) as Record<string, unknown>;
+    const explicitSnapshot = isPlainObj(ad.snapshot) ? ad.snapshot : null;
     const snapshot = (
-      (ad.snapshot && typeof ad.snapshot === "object"
-        ? ad.snapshot
-        : ad.creative && typeof ad.creative === "object"
-          ? ad.creative
-          : firstCreative) as Record<string, unknown>
-    );
+      explicitSnapshot ||
+      (isPlainObj(ad.creative) ? ad.creative : firstCreative)
+    ) as Record<string, unknown>;
+    const cards =
+      explicitSnapshot && Array.isArray(explicitSnapshot.cards)
+        ? explicitSnapshot.cards.filter(isPlainObj)
+        : [];
+    const firstCard = cards[0] || null;
+
     const bodyObj = (
-      (snapshot.body && typeof snapshot.body === "object"
+      isPlainObj(snapshot.body)
         ? snapshot.body
-        : ad.body && typeof ad.body === "object"
+        : isPlainObj(ad.body)
           ? ad.body
-          : {}) as Record<string, unknown>
-    );
+          : {}
+    ) as Record<string, unknown>;
+
+    const adArchiveId =
+      String(ad.ad_archive_id || ad.id || ad.adArchiveID || "").trim() || null;
 
     const rawSnapshotUrl = String(
-      ad.ad_snapshot_url || ad.snapshot_url || ad.url || firstCreative.link_url || ""
+      ad.ad_snapshot_url ||
+        ad.snapshot_url ||
+        ad.url ||
+        (!explicitSnapshot ? firstCreative.link_url : "") ||
+        ""
     );
+    let snapshotUrl = sanitizeHttpUrl(rawSnapshotUrl);
+    if (!snapshotUrl && explicitSnapshot && adArchiveId) {
+      snapshotUrl = `https://www.facebook.com/ads/library/?id=${encodeURIComponent(adArchiveId)}`;
+    }
 
-    return {
-      adArchiveId: String(ad.ad_archive_id || ad.id || ad.adArchiveID || "").trim() || null,
-      headline:
-        String(
-          ad.headline ||
-            snapshot.title ||
-            snapshot.headline ||
-            firstCreative.title ||
-            ad.title ||
-            ""
-        ).slice(0, 140) || null,
-      body:
-        String(
-          typeof ad.body === "string"
-            ? ad.body
-            : typeof bodyObj.text === "string"
-              ? bodyObj.text
-              : typeof firstCreative.body === "string"
-                ? firstCreative.body
-                : ad.creative_body || ""
-        ).slice(0, 240) || null,
-      ctaText:
-        String(ad.cta_text || snapshot.cta_text || firstCreative.cta_text || "").slice(0, 60) ||
-        null,
-      platforms: Array.isArray(ad.publisher_platforms)
-        ? ad.publisher_platforms.map(String)
-        : Array.isArray(ad.publisher_platform)
-          ? ad.publisher_platform.map(String)
-          : Array.isArray(ad.platforms)
-            ? ad.platforms.map(String)
-            : [],
-      startDate:
-        String(ad.started_at || ad.start_date || ad.ad_delivery_start_time || "") || null,
-      snapshotUrl: sanitizeHttpUrl(rawSnapshotUrl),
+    const headlineText = pickCleanText([
+      ad.headline,
+      snapshot.title,
+      snapshot.headline,
+      firstCard?.title,
+      firstCreative.title,
+      ad.title,
+    ]);
+
+    const bodyText = pickCleanText([
+      typeof ad.body === "string" ? ad.body : null,
+      typeof bodyObj.text === "string" ? bodyObj.text : null,
+      typeof firstCard?.body === "string" ? firstCard.body : null,
+      typeof firstCreative.body === "string" ? firstCreative.body : null,
+      typeof ad.creative_body === "string" ? ad.creative_body : null,
+    ]);
+
+    const ctaText = pickCleanText([
+      ad.cta_text,
+      snapshot.cta_text,
+      firstCard?.cta_text,
+      firstCreative.cta_text,
+    ]);
+
+    const rawPlatforms = Array.isArray(ad.publisher_platforms)
+      ? ad.publisher_platforms
+      : Array.isArray(ad.publisher_platform)
+        ? ad.publisher_platform
+        : Array.isArray(ad.platforms)
+          ? ad.platforms
+          : [];
+    const platforms = [
+      ...new Set(
+        rawPlatforms
+          .map((p) => String(p || "").trim().toLowerCase())
+          .filter(Boolean)
+      ),
+    ];
+
+    let startDate: string | null = null;
+    if (typeof ad.started_at === "string" && ad.started_at.trim()) {
+      startDate = ad.started_at.trim();
+    } else if (typeof ad.start_date_string === "string" && ad.start_date_string.trim()) {
+      startDate = ad.start_date_string.trim();
+    } else if (typeof ad.start_date === "string" && ad.start_date.trim()) {
+      startDate = ad.start_date.trim();
+    } else if (typeof ad.start_date === "number" && Number.isFinite(ad.start_date) && ad.start_date > 0) {
+      startDate = new Date(ad.start_date * 1000).toISOString();
+    } else if (
+      typeof ad.ad_delivery_start_time === "string" &&
+      ad.ad_delivery_start_time.trim()
+    ) {
+      startDate = ad.ad_delivery_start_time.trim();
+    }
+
+    const media = extractMediaFromAdSnapshot(explicitSnapshot);
+    const displayFormat =
+      media.displayFormat ||
+      (typeof ad.display_format === "string" && ad.display_format.trim()
+        ? ad.display_format.trim().slice(0, 40)
+        : null);
+
+    const collationId =
+      (typeof ad.collation_id === "string" || typeof ad.collation_id === "number") &&
+      String(ad.collation_id).trim()
+        ? String(ad.collation_id).trim().slice(0, 80)
+        : null;
+    const collationCount =
+      typeof ad.collation_count === "number" &&
+      Number.isFinite(ad.collation_count) &&
+      ad.collation_count > 0
+        ? Math.round(ad.collation_count)
+        : null;
+
+    const landingUrl =
+      media.landingUrl ||
+      sanitizeHttpUrl(
+        typeof ad.landing_url === "string"
+          ? ad.landing_url
+          : typeof ad.link_url === "string"
+            ? ad.link_url
+            : null
+      );
+
+    const isEuDsaEligible =
+      typeof ad.is_aaa_eligible === "boolean" ? ad.is_aaa_eligible : null;
+
+    const includeImpressionRank =
+      options.sortedByImpressions === true ||
+      (options.sortedByImpressions !== false &&
+        (isScrapeCreatorsEndpoint || (fromResultsContainer && explicitSnapshot !== null)));
+
+    const entry: PaidAdSampleItem = {
+      adArchiveId,
+      headline: headlineText.slice(0, 140) || null,
+      body: bodyText.slice(0, 280) || null,
+      ctaText: ctaText.slice(0, 60) || null,
+      platforms,
+      startDate,
+      snapshotUrl,
     };
+
+    if (displayFormat) entry.displayFormat = displayFormat;
+    if (collationId) entry.collationId = collationId;
+    if (collationCount !== null) entry.collationCount = collationCount;
+    if (media.imageUrls.length > 0) entry.imageUrls = media.imageUrls;
+    if (media.videoPreviewUrl) entry.videoPreviewUrl = media.videoPreviewUrl;
+    if (landingUrl) entry.landingUrl = landingUrl;
+    if (includeImpressionRank) entry.impressionRank = idx + 1;
+    if (isEuDsaEligible !== null) entry.isEuDsaEligible = isEuDsaEligible;
+
+    return entry;
   });
 
   const value: PaidAdsValue = {
@@ -1224,19 +1455,27 @@ export async function executeTregMetaAdsEnrichment(
           })
           .where(eq(runs.id, runId));
 
-        // 6d. Strictly GET ?page_id=...&country=... (no body), X-Treg-Token ONLY,
+        // 6d. Strictly GET query params (no body), X-Treg-Token ONLY,
         //     maxRedirects: 0, strict https://treg.to origin, ZERO auto-retry
-        const callParams = new URLSearchParams({
-          page_id: op.metaPageId,
-          country: op.country,
-        });
+        const callParams =
+          endpoint === SCRAPECREATORS_TREG_ENDPOINT
+            ? new URLSearchParams({
+                pageId: op.metaPageId,
+                country: op.country,
+                status: "ACTIVE",
+                sort_by: "total_impressions",
+              })
+            : new URLSearchParams({
+                page_id: op.metaPageId,
+                country: op.country,
+              });
         const callUrl = `${TREG_ALLOWED_ORIGIN}/call/${endpoint}?${callParams.toString()}`;
         assertTregOriginUrl(callUrl);
 
         const res = await safeFetch(callUrl, {
           method: "GET",
-          timeoutMs: 15000,
-          maxBytes: 400_000,
+          timeoutMs: 20000,
+          maxBytes: TREG_CALL_MAX_BYTES,
           headers: {
             accept: "application/json",
             "X-Treg-Token": secret.plaintext,
@@ -1597,6 +1836,8 @@ export async function executeTregMetaAdsEnrichment(
             {
               secretToRedact: secret.plaintext,
               costSource: callCostSource,
+              endpoint,
+              sortedByImpressions: endpoint === SCRAPECREATORS_TREG_ENDPOINT,
             }
           );
         } catch (parseErr) {

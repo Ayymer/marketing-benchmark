@@ -9,7 +9,11 @@ import {
   projectBrands,
 } from "@/db/schema";
 import { sanitizeHttpUrl } from "../net/url-sanitize";
-import type { PaidAdsValue } from "../types";
+import type {
+  EuDemographics,
+  EuTargetSummary,
+  PaidAdsValue,
+} from "../types";
 import { safeJsonParse } from "../utils";
 
 export type CampaignLockableField =
@@ -45,6 +49,17 @@ export interface CampaignAdCard {
   platforms: string[];
   startDate: string | null;
   snapshotUrl: string | null;
+  displayFormat?: string | null;
+  collationId?: string | null;
+  collationCount?: number | null;
+  imageUrls?: string[];
+  videoPreviewUrl?: string | null;
+  landingUrl?: string | null;
+  impressionRank?: number | null;
+  isEuDsaEligible?: boolean | null;
+  euTotalReach?: number | null;
+  euTargetSummary?: EuTargetSummary | null;
+  euDemographics?: EuDemographics | null;
 }
 
 export interface LinkedOfferBadge {
@@ -107,13 +122,105 @@ function normalizeOptionalUrl(raw: string | null | undefined): string | null {
   return safe;
 }
 
-function sanitizeAdsArray(raw: unknown): CampaignAdCard[] {
+function sanitizeEuTargetSummary(raw: unknown): EuTargetSummary | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const locations = Array.isArray(obj.locations)
+    ? obj.locations
+        .filter((l): l is string => typeof l === "string" && Boolean(l.trim()))
+        .map((l) => l.trim().slice(0, 80))
+        .slice(0, 30)
+    : [];
+  const ageMin =
+    typeof obj.ageMin === "number" && Number.isFinite(obj.ageMin)
+      ? Math.max(13, Math.min(100, Math.round(obj.ageMin)))
+      : null;
+  const ageMax =
+    typeof obj.ageMax === "number" && Number.isFinite(obj.ageMax)
+      ? Math.max(13, Math.min(100, Math.round(obj.ageMax)))
+      : null;
+  const gender =
+    typeof obj.gender === "string" && obj.gender.trim()
+      ? obj.gender.trim().slice(0, 40)
+      : null;
+  const payer =
+    typeof obj.payer === "string" && obj.payer.trim()
+      ? obj.payer.trim().slice(0, 140)
+      : null;
+  if (
+    locations.length === 0 &&
+    ageMin === null &&
+    ageMax === null &&
+    gender === null &&
+    payer === null
+  ) {
+    return null;
+  }
+  return { locations, ageMin, ageMax, gender, payer };
+}
+
+function sanitizeEuDemographics(raw: unknown): EuDemographics | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const breakdown = Array.isArray(obj.breakdown)
+    ? obj.breakdown
+        .filter(
+          (item): item is Record<string, unknown> =>
+            Boolean(item) && typeof item === "object" && !Array.isArray(item)
+        )
+        .map((item) => ({
+          ageRange: typeof item.ageRange === "string" ? item.ageRange.slice(0, 30) : "Unknown",
+          male:
+            typeof item.male === "number" && Number.isFinite(item.male)
+              ? Math.max(0, Math.round(item.male))
+              : 0,
+          female:
+            typeof item.female === "number" && Number.isFinite(item.female)
+              ? Math.max(0, Math.round(item.female))
+              : 0,
+          unknown:
+            typeof item.unknown === "number" && Number.isFinite(item.unknown)
+              ? Math.max(0, Math.round(item.unknown))
+              : 0,
+          total:
+            typeof item.total === "number" && Number.isFinite(item.total)
+              ? Math.max(0, Math.round(item.total))
+              : 0,
+        }))
+        .slice(0, 20)
+    : [];
+
+  const summary =
+    typeof obj.summary === "string" && obj.summary.trim()
+      ? obj.summary.trim().slice(0, 160)
+      : null;
+  const pct = (v: unknown) =>
+    typeof v === "number" && Number.isFinite(v)
+      ? Math.max(0, Math.min(100, Math.round(v)))
+      : null;
+
+  if (!summary && breakdown.length === 0) return null;
+  return {
+    summary,
+    malePct: pct(obj.malePct),
+    femalePct: pct(obj.femalePct),
+    unknownPct: pct(obj.unknownPct),
+    topAgeRange:
+      typeof obj.topAgeRange === "string" && obj.topAgeRange.trim()
+        ? obj.topAgeRange.trim().slice(0, 30)
+        : null,
+    topAgePct: pct(obj.topAgePct),
+    breakdown,
+  };
+}
+
+export function sanitizeAdsArray(raw: unknown): CampaignAdCard[] {
   if (!Array.isArray(raw)) return [];
   const out: CampaignAdCard[] = [];
   for (const item of raw) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const obj = item as Record<string, unknown>;
-    out.push({
+    const card: CampaignAdCard = {
       adArchiveId: typeof obj.adArchiveId === "string" ? obj.adArchiveId : null,
       headline: typeof obj.headline === "string" ? obj.headline.slice(0, 160) : null,
       body: typeof obj.body === "string" ? obj.body.slice(0, 320) : null,
@@ -125,7 +232,65 @@ function sanitizeAdsArray(raw: unknown): CampaignAdCard[] {
       snapshotUrl: sanitizeHttpUrl(
         typeof obj.snapshotUrl === "string" ? obj.snapshotUrl : null
       ),
-    });
+    };
+
+    if (typeof obj.displayFormat === "string" && obj.displayFormat.trim()) {
+      card.displayFormat = obj.displayFormat.trim().slice(0, 40);
+    }
+    if (typeof obj.collationId === "string" && obj.collationId.trim()) {
+      card.collationId = obj.collationId.trim().slice(0, 80);
+    }
+    if (
+      typeof obj.collationCount === "number" &&
+      Number.isFinite(obj.collationCount) &&
+      obj.collationCount > 0
+    ) {
+      card.collationCount = Math.round(obj.collationCount);
+    }
+    if (Array.isArray(obj.imageUrls)) {
+      const safeImgs = [
+        ...new Set(
+          obj.imageUrls
+            .map((u) => sanitizeHttpUrl(typeof u === "string" ? u : null))
+            .filter((u): u is string => Boolean(u))
+        ),
+      ].slice(0, 8);
+      if (safeImgs.length > 0) card.imageUrls = safeImgs;
+    }
+    const safeVideo = sanitizeHttpUrl(
+      typeof obj.videoPreviewUrl === "string" ? obj.videoPreviewUrl : null
+    );
+    if (safeVideo) card.videoPreviewUrl = safeVideo;
+
+    const safeLanding = sanitizeHttpUrl(
+      typeof obj.landingUrl === "string" ? obj.landingUrl : null
+    );
+    if (safeLanding) card.landingUrl = safeLanding;
+
+    if (
+      typeof obj.impressionRank === "number" &&
+      Number.isFinite(obj.impressionRank) &&
+      obj.impressionRank > 0
+    ) {
+      card.impressionRank = Math.round(obj.impressionRank);
+    }
+    if (typeof obj.isEuDsaEligible === "boolean") {
+      card.isEuDsaEligible = obj.isEuDsaEligible;
+    }
+    if (
+      typeof obj.euTotalReach === "number" &&
+      Number.isFinite(obj.euTotalReach) &&
+      obj.euTotalReach >= 0
+    ) {
+      card.euTotalReach = Math.round(obj.euTotalReach);
+    }
+    const safeTarget = sanitizeEuTargetSummary(obj.euTargetSummary);
+    if (safeTarget) card.euTargetSummary = safeTarget;
+
+    const safeDemo = sanitizeEuDemographics(obj.euDemographics);
+    if (safeDemo) card.euDemographics = safeDemo;
+
+    out.push(card);
   }
   return out;
 }
@@ -638,6 +803,12 @@ function normalizeHeadlineClusterKey(headline: string | null | undefined): strin
 }
 
 function titleFromLandingKey(landingKey: string): string {
+  if (landingKey.startsWith("play.google.com/")) {
+    return "App Acquisition (Android)";
+  }
+  if (landingKey.startsWith("apps.apple.com/") || landingKey.startsWith("itunes.apple.com/")) {
+    return "App Acquisition (iOS)";
+  }
   const parts = landingKey.split("/").filter(Boolean);
   const lastSegment = parts[parts.length - 1] || landingKey;
   const cleaned = lastSegment
@@ -674,7 +845,8 @@ export function clusterAdsIntoCampaignDrafts(
   >();
 
   for (const ad of ads) {
-    const landingKey = normalizeLandingKey(ad.snapshotUrl);
+    const rawLandingCandidate = ad.landingUrl || ad.snapshotUrl;
+    const landingKey = normalizeLandingKey(rawLandingCandidate);
     const combinedText = `${ad.headline || ""} ${ad.body || ""}`.trim();
     const theme = derivePromoKeywordTheme(combinedText);
 
@@ -708,7 +880,7 @@ export function clusterAdsIntoCampaignDrafts(
         name: defaultName,
         objective: defaultObjective,
         targetAudience: defaultAudience,
-        landingUrl: landingKey ? sanitizeHttpUrl(ad.snapshotUrl) : null,
+        landingUrl: landingKey ? sanitizeHttpUrl(rawLandingCandidate) : null,
         ads: [],
       };
       groups.set(groupKey, bucket);
@@ -759,7 +931,29 @@ function mergeAdCards(
     byKey.set(keyOf(ad), ad);
   }
   for (const ad of incomingAds) {
-    byKey.set(keyOf(ad), ad);
+    const k = keyOf(ad);
+    const prev = byKey.get(k);
+    if (!prev) {
+      byKey.set(k, ad);
+      continue;
+    }
+    // Preserve previously enriched EU DSA reach/demographics & media when re-grouping
+    byKey.set(k, {
+      ...prev,
+      ...ad,
+      displayFormat: ad.displayFormat ?? prev.displayFormat,
+      collationId: ad.collationId ?? prev.collationId,
+      collationCount: ad.collationCount ?? prev.collationCount,
+      imageUrls:
+        ad.imageUrls && ad.imageUrls.length > 0 ? ad.imageUrls : prev.imageUrls,
+      videoPreviewUrl: ad.videoPreviewUrl ?? prev.videoPreviewUrl,
+      landingUrl: ad.landingUrl ?? prev.landingUrl,
+      impressionRank: ad.impressionRank ?? prev.impressionRank,
+      isEuDsaEligible: ad.isEuDsaEligible ?? prev.isEuDsaEligible,
+      euTotalReach: ad.euTotalReach ?? prev.euTotalReach,
+      euTargetSummary: ad.euTargetSummary ?? prev.euTargetSummary,
+      euDemographics: ad.euDemographics ?? prev.euDemographics,
+    });
   }
   return [...byKey.values()];
 }

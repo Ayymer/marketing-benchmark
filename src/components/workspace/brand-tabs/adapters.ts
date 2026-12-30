@@ -221,6 +221,45 @@ export function asPaidAds(obs: ObservationRecord | undefined): PaidAdsValue {
             : [],
           startDate: typeof ad.startDate === "string" ? ad.startDate : null,
           snapshotUrl: typeof ad.snapshotUrl === "string" ? ad.snapshotUrl : null,
+          ...(typeof ad.displayFormat === "string" ? { displayFormat: ad.displayFormat } : {}),
+          ...(typeof ad.collationId === "string" ? { collationId: ad.collationId } : {}),
+          ...(typeof ad.collationCount === "number" && Number.isFinite(ad.collationCount)
+            ? { collationCount: ad.collationCount }
+            : {}),
+          ...(Array.isArray(ad.imageUrls)
+            ? {
+                imageUrls: ad.imageUrls.filter(
+                  (u): u is string => typeof u === "string" && Boolean(u)
+                ),
+              }
+            : {}),
+          ...(typeof ad.videoPreviewUrl === "string"
+            ? { videoPreviewUrl: ad.videoPreviewUrl }
+            : {}),
+          ...(typeof ad.landingUrl === "string" ? { landingUrl: ad.landingUrl } : {}),
+          ...(typeof ad.impressionRank === "number" && Number.isFinite(ad.impressionRank)
+            ? { impressionRank: ad.impressionRank }
+            : {}),
+          ...(typeof ad.isEuDsaEligible === "boolean"
+            ? { isEuDsaEligible: ad.isEuDsaEligible }
+            : {}),
+          ...(typeof ad.euTotalReach === "number" && Number.isFinite(ad.euTotalReach)
+            ? { euTotalReach: ad.euTotalReach }
+            : {}),
+          ...(isPlainObject(ad.euTargetSummary)
+            ? {
+                euTargetSummary: ad.euTargetSummary as unknown as NonNullable<
+                  PaidAdsValue["sampleAds"]
+                >[number]["euTargetSummary"],
+              }
+            : {}),
+          ...(isPlainObject(ad.euDemographics)
+            ? {
+                euDemographics: ad.euDemographics as unknown as NonNullable<
+                  PaidAdsValue["sampleAds"]
+                >[number]["euDemographics"],
+              }
+            : {}),
         }))
       : [],
     platforms:
