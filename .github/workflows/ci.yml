@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - feat/v2-stack-migration
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Lint, Typecheck, Build & Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: perca
+          POSTGRES_PASSWORD: perca_test_password
+          POSTGRES_DB: perca_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U perca -d perca_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Biome check (@perca/*)
+        run: pnpm biome check
+
+      - name: Typecheck (legacy Next.js)
+        run: pnpm typecheck
+
+      - name: Typecheck (@perca/* workspace)
+        run: pnpm v2:typecheck
+
+      - name: Build (@perca/core, @perca/api, @perca/web)
+        run: pnpm v2:build
+
+      - name: Legacy test suite (17 suites / 131 tests)
+        run: pnpm test
+
+      - name: Workspace & Postgres 16 M1a test suite
+        env:
+          DATABASE_URL: postgres://perca:perca_test_password@127.0.0.1:5432/perca_test
+        run: pnpm v2:test

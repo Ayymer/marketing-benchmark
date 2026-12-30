@@ -1,11 +1,14 @@
 # Dependencies
-/node_modules
+node_modules/
 /.pnp
 .pnp.*
 
 # Next.js
 /.next/
 /out/
+
+# Workspace builds
+**/dist/
 
 # Local data & secrets (never commit DB or vault keys)
 /data/
