@@ -278,7 +278,7 @@ export function BrandWorkspace({
             brand={brand}
             effectiveStartUrl={effectiveStartUrl}
             messagingObs={messagingObs}
-            messagingDiff={messagingDiff}
+            adsSnapshotObs={adsSnapshotObs}
             devMode={devMode}
             onOpenSettings={() => setSettingsOpen(true)}
           />
@@ -313,6 +313,8 @@ export function BrandWorkspace({
           <BrandProductTab
             projectId={projectId}
             brand={brand}
+            effectiveStartUrl={effectiveStartUrl}
+            messagingObs={messagingObs}
             appObs={appObs}
             devMode={devMode}
             onOpenSettings={() => setSettingsOpen(true)}

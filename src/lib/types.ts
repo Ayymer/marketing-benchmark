@@ -302,6 +302,9 @@ export interface PaidAdsValue {
     platforms?: string[];
     startDate?: string | null;
     snapshotUrl?: string | null;
+    landingUrl?: string | null;
+    imageUrls?: string[];
+    hasVideo?: boolean;
   }>;
   platforms?: Record<
     string,

@@ -398,6 +398,62 @@ const MIGRATIONS: SqliteMigration[] = [
       sqlite.exec(V05_WORKSPACE_TABLES_SQL);
     },
   },
+  {
+    version: 5,
+    name: "005_v06_branding_redesign",
+    up(sqlite) {
+      const profileCols = getTableColumns(sqlite, "brand_profiles");
+      if (!profileCols.has("reasons_to_believe_json")) {
+        sqlite.exec(
+          "ALTER TABLE brand_profiles ADD COLUMN reasons_to_believe_json TEXT NOT NULL DEFAULT '[]'"
+        );
+      }
+      if (!profileCols.has("showcase_items_json")) {
+        sqlite.exec(
+          "ALTER TABLE brand_profiles ADD COLUMN showcase_items_json TEXT NOT NULL DEFAULT '[]'"
+        );
+      }
+
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS brand_search_snippets (
+          id TEXT PRIMARY KEY NOT NULL,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          brand_id TEXT NOT NULL REFERENCES project_brands(id) ON DELETE CASCADE,
+          engine TEXT NOT NULL DEFAULT 'Google',
+          query TEXT NOT NULL,
+          locale TEXT NOT NULL DEFAULT 'fr-FR',
+          captured_date TEXT NOT NULL,
+          publisher TEXT NOT NULL DEFAULT '',
+          url TEXT NOT NULL,
+          snippet TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_brand_search_snippets_project_id
+          ON brand_search_snippets(project_id);
+        CREATE INDEX IF NOT EXISTS idx_brand_search_snippets_brand_id
+          ON brand_search_snippets(brand_id);
+
+        CREATE TABLE IF NOT EXISTS branding_drafts (
+          id TEXT PRIMARY KEY NOT NULL,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          brand_id TEXT NOT NULL REFERENCES project_brands(id) ON DELETE CASCADE,
+          status TEXT NOT NULL DEFAULT 'pending',
+          source_agent TEXT NOT NULL DEFAULT '',
+          base_snapshot_fingerprint TEXT NOT NULL,
+          proposed_fields_json TEXT NOT NULL DEFAULT '{}',
+          citations_json TEXT NOT NULL DEFAULT '[]',
+          notes TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          reviewed_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_branding_drafts_project_id
+          ON branding_drafts(project_id);
+        CREATE INDEX IF NOT EXISTS idx_branding_drafts_brand_status
+          ON branding_drafts(brand_id, status);
+      `);
+    },
+  },
 ];
 
 /**

@@ -221,6 +221,11 @@ export function asPaidAds(obs: ObservationRecord | undefined): PaidAdsValue {
             : [],
           startDate: typeof ad.startDate === "string" ? ad.startDate : null,
           snapshotUrl: typeof ad.snapshotUrl === "string" ? ad.snapshotUrl : null,
+          landingUrl: typeof ad.landingUrl === "string" ? ad.landingUrl : null,
+          imageUrls: Array.isArray(ad.imageUrls)
+            ? ad.imageUrls.filter((u): u is string => typeof u === "string")
+            : [],
+          ...(ad.hasVideo === true ? { hasVideo: true } : {}),
         }))
       : [],
     platforms:

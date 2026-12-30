@@ -496,6 +496,8 @@ describe("Encrypted Vault (OWASP Key Separation) & Metered Treg BYOK Guardrails"
       platforms: ["facebook", "instagram"],
       startDate: "2026-11-18T08:00:00.000Z",
       snapshotUrl: "https://www.facebook.com/ads/library/?id=3422506447952881",
+      landingUrl: "https://www.boursobank.com/compte",
+      imageUrls: [],
     });
   });
 });

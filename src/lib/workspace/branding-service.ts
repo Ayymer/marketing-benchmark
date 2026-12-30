@@ -4,6 +4,12 @@ import { brandProfiles, observations, projectBrands } from "@/db/schema";
 import { sanitizeHttpUrl } from "../net/url-sanitize";
 import type { HomepageMessagingValue, PaidAdsValue } from "../types";
 import { safeJsonParse } from "../utils";
+import {
+  deriveReasonsToBelieve,
+  filterMeaningfulHeadings,
+  type ReasonToBelieveItem,
+  type VisualShowcaseItem,
+} from "./branding-signals";
 
 export type BrandProfileField =
   | "targetAudience"
@@ -25,6 +31,8 @@ export interface BrandDraftSource {
   label: string;
   url: string;
   capturedAt: string;
+  evidenceRef?: string;
+  inferred?: boolean;
 }
 
 export interface BrandProfileRecord {
@@ -36,6 +44,8 @@ export interface BrandProfileRecord {
   editorialNotes: string;
   lockedFields: BrandProfileField[];
   draftSources: BrandDraftSource[];
+  reasonsToBelieve: ReasonToBelieveItem[];
+  showcaseItems: VisualShowcaseItem[];
   updatedAt: string | null;
 }
 
@@ -74,7 +84,97 @@ function sanitizeDraftSources(raw: unknown): BrandDraftSource[] {
       label: typeof obj.label === "string" ? obj.label.slice(0, 120) : "Source",
       url,
       capturedAt: typeof obj.capturedAt === "string" ? obj.capturedAt : "",
+      ...(typeof obj.evidenceRef === "string" && obj.evidenceRef.trim()
+        ? { evidenceRef: obj.evidenceRef.trim().slice(0, 160) }
+        : {}),
+      ...(typeof obj.inferred === "boolean" ? { inferred: obj.inferred } : {}),
     });
+  }
+  return out;
+}
+
+export function sanitizeReasonsToBelieve(raw: unknown): ReasonToBelieveItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ReasonToBelieveItem[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const claim = typeof obj.claim === "string" ? obj.claim.replace(/\s+/g, " ").trim() : "";
+    const sourceUrl = sanitizeHttpUrl(typeof obj.sourceUrl === "string" ? obj.sourceUrl : "");
+    if (!claim || !sourceUrl) continue;
+    out.push({
+      id:
+        typeof obj.id === "string" && obj.id.trim()
+          ? obj.id.trim().slice(0, 80)
+          : `rtb-${out.length + 1}`,
+      claim: claim.slice(0, 260),
+      sourceLabel:
+        typeof obj.sourceLabel === "string" && obj.sourceLabel.trim()
+          ? obj.sourceLabel.trim().slice(0, 100)
+          : "Source",
+      sourceUrl,
+      capturedAt: typeof obj.capturedAt === "string" ? obj.capturedAt.slice(0, 64) : "",
+      ...(typeof obj.evidenceRef === "string" && obj.evidenceRef.trim()
+        ? { evidenceRef: obj.evidenceRef.trim().slice(0, 160) }
+        : {}),
+      ...(typeof obj.inferred === "boolean" ? { inferred: obj.inferred } : {}),
+    });
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+
+export function sanitizeShowcaseItems(raw: unknown): VisualShowcaseItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: VisualShowcaseItem[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const signaturePhrase =
+      typeof obj.signaturePhrase === "string" ? obj.signaturePhrase.trim() : "";
+    const takeaway = typeof obj.takeaway === "string" ? obj.takeaway.trim() : "";
+    if (!signaturePhrase || !takeaway) continue;
+    const kind =
+      obj.kind === "homepage_hero" ||
+      obj.kind === "ad_creative" ||
+      obj.kind === "brand_visual"
+        ? obj.kind
+        : "brand_visual";
+    const sourceUrl = sanitizeHttpUrl(typeof obj.sourceUrl === "string" ? obj.sourceUrl : "");
+    const landingUrl = sanitizeHttpUrl(typeof obj.landingUrl === "string" ? obj.landingUrl : "");
+    const rawImg = typeof obj.imageUrl === "string" ? obj.imageUrl.trim() : "";
+    const imageUrl = rawImg.startsWith("/api/captures/")
+      ? rawImg
+      : sanitizeHttpUrl(rawImg);
+
+    out.push({
+      id:
+        typeof obj.id === "string" && obj.id.trim()
+          ? obj.id.trim().slice(0, 80)
+          : `showcase-${out.length + 1}`,
+      kind,
+      title:
+        typeof obj.title === "string" && obj.title.trim()
+          ? obj.title.trim().slice(0, 100)
+          : "Brand Visual",
+      imageUrl,
+      signaturePhrase: signaturePhrase.slice(0, 260),
+      visualCue:
+        typeof obj.visualCue === "string" ? obj.visualCue.trim().slice(0, 260) : "",
+      takeaway: takeaway.slice(0, 320),
+      inferred: obj.inferred !== false,
+      sourceLabel:
+        typeof obj.sourceLabel === "string" && obj.sourceLabel.trim()
+          ? obj.sourceLabel.trim().slice(0, 100)
+          : "Source",
+      sourceUrl,
+      ...(landingUrl ? { landingUrl } : {}),
+      capturedAt: typeof obj.capturedAt === "string" ? obj.capturedAt.slice(0, 64) : "",
+      ...(typeof obj.evidenceRef === "string" && obj.evidenceRef.trim()
+        ? { evidenceRef: obj.evidenceRef.trim().slice(0, 160) }
+        : {}),
+    });
+    if (out.length >= 6) break;
   }
   return out;
 }
@@ -102,6 +202,8 @@ function emptyProfile(brandId: string): BrandProfileRecord {
     editorialNotes: "",
     lockedFields: [],
     draftSources: [],
+    reasonsToBelieve: [],
+    showcaseItems: [],
     updatedAt: null,
   };
 }
@@ -131,6 +233,10 @@ export async function getBrandProfile(
     editorialNotes: row.editorialNotes,
     lockedFields: sanitizeLockedFields(safeJsonParse(row.lockedFieldsJson, [])),
     draftSources: sanitizeDraftSources(safeJsonParse(row.draftSourcesJson, [])),
+    reasonsToBelieve: sanitizeReasonsToBelieve(
+      safeJsonParse(row.reasonsToBelieveJson, [])
+    ),
+    showcaseItems: sanitizeShowcaseItems(safeJsonParse(row.showcaseItemsJson, [])),
     updatedAt: row.updatedAt,
   };
 }
@@ -143,6 +249,8 @@ export interface SaveBrandProfileInput {
   editorialNotes?: string;
   lockedFields?: BrandProfileField[];
   autoLockEditedFields?: boolean;
+  reasonsToBelieve?: ReasonToBelieveItem[];
+  showcaseItems?: VisualShowcaseItem[];
 }
 
 export async function saveBrandProfile(
@@ -195,6 +303,14 @@ export async function saveBrandProfile(
   }
 
   const nextLocked = [...lockedSet];
+  const nextReasons =
+    patch.reasonsToBelieve !== undefined
+      ? sanitizeReasonsToBelieve(patch.reasonsToBelieve)
+      : existing.reasonsToBelieve;
+  const nextShowcase =
+    patch.showcaseItems !== undefined
+      ? sanitizeShowcaseItems(patch.showcaseItems)
+      : existing.showcaseItems;
   const now = new Date().toISOString();
 
   await db
@@ -208,6 +324,8 @@ export async function saveBrandProfile(
       editorialNotes: nextValues.editorialNotes,
       lockedFieldsJson: JSON.stringify(nextLocked),
       draftSourcesJson: JSON.stringify(existing.draftSources),
+      reasonsToBelieveJson: JSON.stringify(nextReasons),
+      showcaseItemsJson: JSON.stringify(nextShowcase),
       updatedAt: now,
     })
     .onConflictDoUpdate({
@@ -219,6 +337,8 @@ export async function saveBrandProfile(
         visualGuidelines: nextValues.visualGuidelines,
         editorialNotes: nextValues.editorialNotes,
         lockedFieldsJson: JSON.stringify(nextLocked),
+        reasonsToBelieveJson: JSON.stringify(nextReasons),
+        showcaseItemsJson: JSON.stringify(nextShowcase),
         updatedAt: now,
       },
     });
@@ -228,6 +348,8 @@ export async function saveBrandProfile(
     ...nextValues,
     lockedFields: nextLocked,
     draftSources: existing.draftSources,
+    reasonsToBelieve: nextReasons,
+    showcaseItems: nextShowcase,
     updatedAt: now,
   };
 }
@@ -335,7 +457,7 @@ export async function draftBrandProfileFromLatestCapture(
   const adsCapturedAt = adsObs?.fetchedAt || "";
 
   const h1s = dedupeStrings(msgVal?.h1Claims || [], 3);
-  const h2s = dedupeStrings(msgVal?.h2Claims || [], 4);
+  const h2s = filterMeaningfulHeadings(msgVal?.h2Claims || [], 4);
   const ctas = dedupeStrings((msgVal?.topCtas || []).map((c) => c?.text), 5);
   const promos = dedupeStrings(msgVal?.promoSnippets || [], 3);
   const adHeadlines = dedupeStrings((adsVal?.sampleAds || []).map((a) => a?.headline), 4);
@@ -354,11 +476,18 @@ export async function draftBrandProfileFromLatestCapture(
     field: BrandProfileField,
     label: string,
     url: string | null,
-    capturedAt: string
+    capturedAt: string,
+    inferred = false
   ) => {
     if (!url) return;
     if (newSources.some((s) => s.field === field && s.url === url)) return;
-    newSources.push({ field, label, url, capturedAt });
+    newSources.push({
+      field,
+      label,
+      url,
+      capturedAt,
+      ...(inferred ? { inferred: true } : {}),
+    });
   };
 
   // 1. Target Audience
@@ -396,8 +525,8 @@ export async function draftBrandProfileFromLatestCapture(
   }
   if (audienceParts.length > 0) {
     drafts.targetAudience = audienceParts.join(" ");
-    pushSource("targetAudience", "Website capture", pageUrl, pageCapturedAt);
-    pushSource("targetAudience", "Meta Ad Library snapshot", adLibraryUrl, adsCapturedAt);
+    pushSource("targetAudience", "Website capture", pageUrl, pageCapturedAt, true);
+    pushSource("targetAudience", "Meta Ad Library snapshot", adLibraryUrl, adsCapturedAt, true);
   }
 
   // 2. Value Proposition
@@ -441,8 +570,8 @@ export async function draftBrandProfileFromLatestCapture(
   }
   if (toneParts.length > 0) {
     drafts.toneOfVoice = toneParts.join(" ");
-    pushSource("toneOfVoice", "Website capture", pageUrl, pageCapturedAt);
-    pushSource("toneOfVoice", "Meta Ad Library snapshot", adLibraryUrl, adsCapturedAt);
+    pushSource("toneOfVoice", "Website capture", pageUrl, pageCapturedAt, true);
+    pushSource("toneOfVoice", "Meta Ad Library snapshot", adLibraryUrl, adsCapturedAt, true);
   }
 
   // 4. Visual Guidelines
@@ -511,6 +640,16 @@ export async function draftBrandProfileFromLatestCapture(
   const finalSources = [...retainedSources, ...appliedNewSources];
   const now = new Date().toISOString();
 
+  // Derive cited Reasons to Believe if none are curated yet
+  const nextReasons =
+    existing.reasonsToBelieve.length > 0
+      ? existing.reasonsToBelieve
+      : deriveReasonsToBelieve({
+          messagingVal: msgVal,
+          adsVal,
+          effectiveStartUrl: pageUrl || undefined,
+        });
+
   await db
     .insert(brandProfiles)
     .values({
@@ -522,6 +661,8 @@ export async function draftBrandProfileFromLatestCapture(
       editorialNotes: merged.editorialNotes,
       lockedFieldsJson: JSON.stringify(existing.lockedFields),
       draftSourcesJson: JSON.stringify(finalSources),
+      reasonsToBelieveJson: JSON.stringify(nextReasons),
+      showcaseItemsJson: JSON.stringify(existing.showcaseItems),
       updatedAt: now,
     })
     .onConflictDoUpdate({
@@ -533,6 +674,7 @@ export async function draftBrandProfileFromLatestCapture(
         visualGuidelines: merged.visualGuidelines,
         editorialNotes: merged.editorialNotes,
         draftSourcesJson: JSON.stringify(finalSources),
+        reasonsToBelieveJson: JSON.stringify(nextReasons),
         updatedAt: now,
       },
     });
@@ -543,6 +685,8 @@ export async function draftBrandProfileFromLatestCapture(
       ...merged,
       lockedFields: existing.lockedFields,
       draftSources: finalSources,
+      reasonsToBelieve: nextReasons,
+      showcaseItems: existing.showcaseItems,
       updatedAt: now,
     },
     updatedFields,

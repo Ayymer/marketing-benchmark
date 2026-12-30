@@ -504,6 +504,127 @@ export class InvalidTregPayloadError extends Error {
   }
 }
 
+function extractSanitizedAdImageUrls(
+  ad: Record<string, unknown>,
+  snapshot: Record<string, unknown>,
+  creativesArr: unknown[]
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+
+  const pushCandidate = (raw: unknown) => {
+    if (typeof raw !== "string" || !raw.trim()) return;
+    const safe = sanitizeHttpUrl(raw);
+    if (!safe || seen.has(safe)) return;
+    seen.add(safe);
+    out.push(safe);
+  };
+
+  const inspectImageContainer = (obj: Record<string, unknown>) => {
+    pushCandidate(obj.image_url);
+    pushCandidate(obj.resized_image_url);
+    pushCandidate(obj.original_image_url);
+    pushCandidate(obj.thumbnail_url);
+    pushCandidate(obj.preview_image_url);
+    pushCandidate(obj.video_preview_image_url);
+
+    if (Array.isArray(obj.image_urls)) {
+      for (const u of obj.image_urls) pushCandidate(u);
+    }
+    if (Array.isArray(obj.images)) {
+      for (const img of obj.images) {
+        if (typeof img === "string") {
+          pushCandidate(img);
+        } else if (img && typeof img === "object" && !Array.isArray(img)) {
+          const rec = img as Record<string, unknown>;
+          pushCandidate(rec.resized_image_url);
+          pushCandidate(rec.original_image_url);
+          pushCandidate(rec.image_url);
+          pushCandidate(rec.thumbnail_url);
+          pushCandidate(rec.url);
+        }
+      }
+    }
+    if (Array.isArray(obj.cards)) {
+      for (const card of obj.cards) {
+        if (card && typeof card === "object" && !Array.isArray(card)) {
+          const rec = card as Record<string, unknown>;
+          pushCandidate(rec.resized_image_url);
+          pushCandidate(rec.original_image_url);
+          pushCandidate(rec.image_url);
+          pushCandidate(rec.video_preview_image_url);
+        }
+      }
+    }
+    if (Array.isArray(obj.media)) {
+      for (const media of obj.media) {
+        if (media && typeof media === "object" && !Array.isArray(media)) {
+          const rec = media as Record<string, unknown>;
+          pushCandidate(rec.image_url);
+          pushCandidate(rec.thumbnail_url);
+          pushCandidate(rec.preview_image_url);
+          const mType = String(rec.type || rec.media_type || "").toLowerCase();
+          if (mType === "image" || mType === "photo") {
+            pushCandidate(rec.url);
+          }
+        }
+      }
+    }
+  };
+
+  for (const c of creativesArr) {
+    if (c && typeof c === "object" && !Array.isArray(c)) {
+      inspectImageContainer(c as Record<string, unknown>);
+    }
+  }
+  inspectImageContainer(snapshot);
+  inspectImageContainer(ad);
+
+  return out.slice(0, 6);
+}
+
+function detectAdHasVideo(
+  ad: Record<string, unknown>,
+  snapshot: Record<string, unknown>,
+  creativesArr: unknown[]
+): boolean {
+  const checkObj = (obj: Record<string, unknown>): boolean => {
+    const mediaType = String(
+      obj.media_type || obj.display_format || obj.type || ""
+    ).toLowerCase();
+    if (mediaType === "video") return true;
+    if (
+      typeof obj.video_url === "string" &&
+      obj.video_url.trim().length > 0
+    ) {
+      return true;
+    }
+    if (
+      typeof obj.video_hd_url === "string" &&
+      obj.video_hd_url.trim().length > 0
+    ) {
+      return true;
+    }
+    if (
+      typeof obj.video_sd_url === "string" &&
+      obj.video_sd_url.trim().length > 0
+    ) {
+      return true;
+    }
+    if (Array.isArray(obj.videos) && obj.videos.length > 0) return true;
+    if (Array.isArray(obj.video_urls) && obj.video_urls.length > 0) return true;
+    return false;
+  };
+
+  if (checkObj(ad) || checkObj(snapshot)) return true;
+  for (const c of creativesArr) {
+    if (c && typeof c === "object" && !Array.isArray(c)) {
+      if (checkObj(c as Record<string, unknown>)) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Strictly parses and validates Treg / Virlo live Meta advertiser payload.
  * Preserves Virlo fields (`creatives[]`, `publisher_platforms`, `started_at`, `url`,
@@ -660,8 +781,17 @@ export function parseTregAdvertiserPayload(
     );
 
     const rawSnapshotUrl = String(
-      ad.ad_snapshot_url || ad.snapshot_url || ad.url || firstCreative.link_url || ""
+      ad.ad_snapshot_url || ad.snapshot_url || ad.url || ""
     );
+    const rawLandingUrl = String(
+      firstCreative.link_url ||
+        snapshot.link_url ||
+        ad.landing_url ||
+        ad.link_url ||
+        ""
+    );
+    const imageUrls = extractSanitizedAdImageUrls(ad, snapshot, creativesArr);
+    const hasVideo = detectAdHasVideo(ad, snapshot, creativesArr);
 
     return {
       adArchiveId: String(ad.ad_archive_id || ad.id || ad.adArchiveID || "").trim() || null,
@@ -697,6 +827,9 @@ export function parseTregAdvertiserPayload(
       startDate:
         String(ad.started_at || ad.start_date || ad.ad_delivery_start_time || "") || null,
       snapshotUrl: sanitizeHttpUrl(rawSnapshotUrl),
+      landingUrl: sanitizeHttpUrl(rawLandingUrl),
+      imageUrls,
+      ...(hasVideo ? { hasVideo: true } : {}),
     };
   });
 
@@ -1236,7 +1369,7 @@ export async function executeTregMetaAdsEnrichment(
         const res = await safeFetch(callUrl, {
           method: "GET",
           timeoutMs: 15000,
-          maxBytes: 400_000,
+          maxBytes: 1_500_000,
           headers: {
             accept: "application/json",
             "X-Treg-Token": secret.plaintext,

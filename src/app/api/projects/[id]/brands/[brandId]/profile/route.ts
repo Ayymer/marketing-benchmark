@@ -17,6 +17,16 @@ const fieldEnum = z.enum(
   ]
 );
 
+const reasonToBelieveSchema = z.object({
+  id: z.string().max(80).default(""),
+  claim: z.string().min(1).max(260),
+  sourceLabel: z.string().max(100).default("Source"),
+  sourceUrl: z.string().min(1).max(1000),
+  capturedAt: z.string().max(64).default(""),
+  evidenceRef: z.string().max(160).optional(),
+  inferred: z.boolean().optional(),
+});
+
 const patchProfileSchema = z.object({
   targetAudience: z.string().max(3000).optional(),
   valueProposition: z.string().max(3000).optional(),
@@ -25,6 +35,7 @@ const patchProfileSchema = z.object({
   editorialNotes: z.string().max(3000).optional(),
   lockedFields: z.array(fieldEnum).max(10).optional(),
   autoLockEditedFields: z.boolean().optional(),
+  reasonsToBelieve: z.array(reasonToBelieveSchema).max(6).optional(),
 });
 
 const postActionSchema = z.object({

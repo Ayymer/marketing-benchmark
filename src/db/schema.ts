@@ -185,8 +185,61 @@ export const brandProfiles = sqliteTable("brand_profiles", {
   editorialNotes: text("editorial_notes").notNull().default(""),
   lockedFieldsJson: text("locked_fields_json").notNull().default("[]"),
   draftSourcesJson: text("draft_sources_json").notNull().default("[]"),
+  reasonsToBelieveJson: text("reasons_to_believe_json").notNull().default("[]"),
+  showcaseItemsJson: text("showcase_items_json").notNull().default("[]"),
   updatedAt: text("updated_at").notNull(),
 });
+
+export const brandSearchSnippets = sqliteTable(
+  "brand_search_snippets",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => projectBrands.id, { onDelete: "cascade" }),
+    engine: text("engine").notNull().default("Google"), // Google | Kagi | Bing | Other
+    query: text("query").notNull(),
+    locale: text("locale").notNull().default("fr-FR"),
+    capturedDate: text("captured_date").notNull(),
+    publisher: text("publisher").notNull().default(""),
+    url: text("url").notNull(),
+    snippet: text("snippet").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("idx_brand_search_snippets_project_id").on(table.projectId),
+    index("idx_brand_search_snippets_brand_id").on(table.brandId),
+  ]
+);
+
+export const brandingDrafts = sqliteTable(
+  "branding_drafts",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => projectBrands.id, { onDelete: "cascade" }),
+    status: text("status").notNull().default("pending"), // pending | accepted | rejected
+    sourceAgent: text("source_agent").notNull().default(""),
+    baseSnapshotFingerprint: text("base_snapshot_fingerprint").notNull(),
+    proposedFieldsJson: text("proposed_fields_json").notNull().default("{}"),
+    citationsJson: text("citations_json").notNull().default("[]"),
+    notes: text("notes").notNull().default(""),
+    createdAt: text("created_at").notNull(),
+    reviewedAt: text("reviewed_at"),
+  },
+  (table) => [
+    index("idx_branding_drafts_project_id").on(table.projectId),
+    index("idx_branding_drafts_brand_status").on(table.brandId, table.status),
+  ]
+);
 
 export const offers = sqliteTable(
   "offers",
