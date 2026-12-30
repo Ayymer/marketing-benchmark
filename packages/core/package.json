@@ -23,6 +23,22 @@
     "./shared": {
       "types": "./dist/shared/index.d.ts",
       "import": "./dist/shared/index.js"
+    },
+    "./vault": {
+      "types": "./dist/vault/index.d.ts",
+      "import": "./dist/vault/index.js"
+    },
+    "./net": {
+      "types": "./dist/net/index.d.ts",
+      "import": "./dist/net/index.js"
+    },
+    "./storage": {
+      "types": "./dist/storage/index.d.ts",
+      "import": "./dist/storage/index.js"
+    },
+    "./media": {
+      "types": "./dist/media/index.d.ts",
+      "import": "./dist/media/index.js"
     }
   },
   "scripts": {
@@ -33,6 +49,7 @@
     "db:generate": "drizzle-kit generate --config ./drizzle.config.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1199.0",
     "drizzle-orm": "^0.43.1",
     "pg": "^8.14.1",
     "pg-boss": "10.4.2",

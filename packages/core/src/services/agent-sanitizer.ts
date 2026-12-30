@@ -14,9 +14,9 @@ export const SENSITIVE_QUERY_PARAM_RE =
 const AGENT_EXTRA_SENSITIVE_QUERY_PARAM_RE =
   /^(?:sig|key|auth|jwt|credential|saskey|se|sp|sv)$/i;
 
-// Rev 2.1 §5.3: redacts camelCase + snake_case vault, storage, hash, signed URL, and secret keys
+// Rev 2.1 §5.3 + M2b P1.9: redacts camelCase + snake_case vault, storage, hash, signed URL, and secret keys
 const SENSITIVE_OBJECT_KEY_RE =
-  /^(?:ciphertextb64|ciphertext_b64|ivb64|iv_b64|authtagb64|auth_tag_b64|fingerprintsha256|fingerprint_sha256|storedrelpath|stored_rel_path|localrelpath|local_rel_path|storagekey|storage_key|storagebucket|storage_bucket|dekkeyid|dek_key_id|wrappeddekb64|wrapped_dek_b64|signedurl|signed_url|presignedurl|presigned_url|keyhash|key_hash|keyhashsha256|key_hash_sha256|tokenhash|token_hash|tokenhashsha256|token_hash_sha256|vault_?master_?key|benchmark_?vault_?key|better_?auth_?secret|s3_?secret_?access_?key|aws_?secret_?access_?key|database_?url|treg_?api_?token|api_?key|apikey|access_?token|refresh_?token|client_?secret|private_?key|authorization|x-treg-token|x-api-key|cookie|set-cookie)$/i;
+  /^(?:plaintext|masterkey|master_key|ciphertext|ciphertextb64|ciphertext_b64|ivb64|iv_b64|authtagb64|auth_tag_b64|fingerprintsha256|fingerprint_sha256|storedrelpath|stored_rel_path|localrelpath|local_rel_path|storagekey|storage_key|storagebucket|storage_bucket|dekkeyid|dek_key_id|wrappeddekb64|wrapped_dek_b64|signedurl|signed_url|presignedurl|presigned_url|keyhash|key_hash|keyhashsha256|key_hash_sha256|tokenhash|token_hash|tokenhashsha256|token_hash_sha256|vault_?master_?key|perca_?vault_?key|benchmark_?vault_?key|better_?auth_?secret|s3_?secret_?access_?key|aws_?secret_?access_?key|database_?url|treg_?api_?token|api_?key|apikey|access_?token|refresh_?token|client_?secret|private_?key|authorization|x-treg-token|x-api-key|cookie|set-cookie)$/i;
 
 const FBCDN_PRECEDING_URL_RE =
   /https:\/\/[a-z0-9.-]+\.fbcdn\.net\/[^\s"'<>]*$/i;
@@ -86,12 +86,12 @@ export function redactSecretValue(
 
   // 1a. Double-quoted JSON / header / key=value secret fields
   out = out.replace(
-    /("?(?:x-treg-token|x-api-key|(?:proxy-)?authorization|(?:set-)?cookie|benchmark_vault_key|vault_master_key|better_auth_secret|s3_secret_access_key|aws_secret_access_key|database_url|treg_api_token|openai_api_key|anthropic_api_key|gemini_api_key|client_secret|access_token|refresh_token|api_key)"?\s*[:=]\s*")([^"]*)(")/gi,
+    /("?(?:x-treg-token|x-api-key|(?:proxy-)?authorization|(?:set-)?cookie|perca_vault_key|benchmark_vault_key|vault_master_key|better_auth_secret|s3_secret_access_key|aws_secret_access_key|database_url|treg_api_token|openai_api_key|anthropic_api_key|gemini_api_key|client_secret|access_token|refresh_token|api_key)"?\s*[:=]\s*")([^"]*)(")/gi,
     "$1[REDACTED]$3",
   );
   // 1b. Single-quoted header / key=value secret fields
   out = out.replace(
-    /('?(?:x-treg-token|x-api-key|(?:proxy-)?authorization|(?:set-)?cookie|benchmark_vault_key|vault_master_key|better_auth_secret|s3_secret_access_key|aws_secret_access_key|database_url|treg_api_token|openai_api_key|anthropic_api_key|gemini_api_key|client_secret|access_token|refresh_token|api_key)'?\s*[:=]\s*')([^']*)(')/gi,
+    /('?(?:x-treg-token|x-api-key|(?:proxy-)?authorization|(?:set-)?cookie|perca_vault_key|benchmark_vault_key|vault_master_key|better_auth_secret|s3_secret_access_key|aws_secret_access_key|database_url|treg_api_token|openai_api_key|anthropic_api_key|gemini_api_key|client_secret|access_token|refresh_token|api_key)'?\s*[:=]\s*')([^']*)(')/gi,
     "$1[REDACTED]$3",
   );
   // 2. Unquoted header / env-var style tokens (idempotent against [REDACTED])
@@ -112,7 +112,7 @@ export function redactSecretValue(
     "$1[REDACTED]",
   );
   out = out.replace(
-    /(\b(?:BENCHMARK_VAULT_KEY|VAULT_MASTER_KEY|BETTER_AUTH_SECRET|S3_SECRET_ACCESS_KEY|AWS_SECRET_ACCESS_KEY|DATABASE_URL|TREG_API_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|CLIENT_SECRET|ACCESS_TOKEN|REFRESH_TOKEN|API_KEY)\s*[:=]\s*)(?:\[REDACTED\]|[^\s"',;}\]]+)/gi,
+    /(\b(?:PERCA_VAULT_KEY|BENCHMARK_VAULT_KEY|VAULT_MASTER_KEY|BETTER_AUTH_SECRET|S3_SECRET_ACCESS_KEY|AWS_SECRET_ACCESS_KEY|DATABASE_URL|TREG_API_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|CLIENT_SECRET|ACCESS_TOKEN|REFRESH_TOKEN|API_KEY)\s*[:=]\s*)(?:\[REDACTED\]|[^\s"',;}\]]+)/gi,
     "$1[REDACTED]",
   );
   // 3. Standalone Basic <base64> credentials

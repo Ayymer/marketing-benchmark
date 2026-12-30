@@ -5,6 +5,25 @@ import type { CampaignChannel } from "../shared/campaign-taxonomy.js";
  * StorageProvider Port (Rev 2.1 §7.1 — runtime implemented in M2b)
  * ========================================================================= */
 
+export class StorageRangeError extends Error {
+  public readonly code = "RANGE_NOT_SATISFIABLE" as const;
+  public readonly httpStatus = 416 as const;
+  public readonly totalSize: number;
+  public readonly contentRange: `bytes */${number}`;
+
+  constructor(totalSize: number, message?: string) {
+    const safeTotal =
+      Number.isFinite(totalSize) && totalSize >= 0 ? Math.trunc(totalSize) : 0;
+    const contentRange: `bytes */${number}` = `bytes */${safeTotal}`;
+    super(
+      message ?? `Requested byte range is not satisfiable (${contentRange}).`,
+    );
+    this.name = "StorageRangeError";
+    this.totalSize = safeTotal;
+    this.contentRange = contentRange;
+  }
+}
+
 export type StorageReadResult =
   | {
       status: 200 | 206;
@@ -20,12 +39,18 @@ export type StorageReadResult =
       status: 416;
       totalSize: number;
       contentRange: `bytes */${number}`;
+      error?: StorageRangeError;
     };
 
 export interface StoragePutInput {
   key: string;
   body: Uint8Array | Buffer;
   contentType: string;
+  signal?: AbortSignal;
+}
+
+export interface StorageGetOptions {
+  signal?: AbortSignal;
 }
 
 export interface StorageHeadResult {
@@ -39,8 +64,12 @@ export interface StorageProvider {
   get(
     key: string,
     rangeHeader?: string | null,
+    options?: StorageGetOptions,
   ): Promise<StorageReadResult | null>;
-  head(key: string): Promise<StorageHeadResult | null>;
+  head(
+    key: string,
+    options?: StorageGetOptions,
+  ): Promise<StorageHeadResult | null>;
   delete(key: string): Promise<boolean>;
 }
 
