@@ -69,11 +69,15 @@ const SAFE_TREG_IDENTIFIERS = new Set([
   "treg_page_search",
 ]);
 
+const SENSITIVE_QUERY_PARAM_RE =
+  /^(?:access_token|api_key|apikey|token|secret|client_secret|refresh_token|password|passwd|auth_token|id_token|session_token)$/i;
+
 /**
- * Scrubs explicit secret material (raw, URL-encoded, Base64-encoded) AND common
- * header/token patterns from any text string. Always run BEFORE truncation.
+ * Scrubs ONLY explicit secret material (raw, URL-encoded, Base64-encoded).
+ * Safe to run as a final pass on assembled Markdown tables without risking
+ * generic header regexes consuming table `|` delimiters.
  */
-export function redactSecretValue(
+export function redactExplicitSecretsOnly(
   text: string,
   secret?: string | null | Array<string | null | undefined>
 ): string {
@@ -94,44 +98,103 @@ export function redactSecretValue(
       }
     }
   }
+  return out;
+}
+
+function decodeQueryParamKey(rawKey: string): string {
+  try {
+    const decoded = Array.from(new URLSearchParams(`${rawKey}=1`).keys())[0];
+    if (decoded !== undefined) return decoded;
+  } catch {
+    // fall through
+  }
+  try {
+    return decodeURIComponent(rawKey);
+  } catch {
+    return rawKey;
+  }
+}
+
+/**
+ * Scrubs explicit secret material (raw, URL-encoded, Base64-encoded) AND common
+ * header/token patterns from any text string. Always run BEFORE truncation.
+ * Strictly idempotent across repeated invocations.
+ */
+export function redactSecretValue(
+  text: string,
+  secret?: string | null | Array<string | null | undefined>
+): string {
+  if (!text) return text;
+  let out = redactExplicitSecretsOnly(String(text), secret);
 
   // Generic defense-in-depth scrubbing of token headers / realistic Treg token shapes
   // while preserving legitimate snake_case provider/key identifiers like "treg_meta_ads".
-  // 1. Quoted JSON header / secret fields (e.g. "X-Treg-Token":"...", "Authorization":"Basic ...", "Cookie":"...")
+  // 1a. Double-quoted JSON / header / key=value secret fields (e.g. "X-Treg-Token":"...", X-Treg-Token="...", Cookie="...")
   out = out.replace(
-    /("?(?:x-treg-token|x-api-key|(?:proxy-)?authorization|(?:set-)?cookie|benchmark_vault_key|vault_master_key|treg_api_token|openai_api_key|anthropic_api_key|gemini_api_key|client_secret|access_token|refresh_token|api_key)"?\s*:\s*")([^"]*)(")/gi,
+    /("?(?:x-treg-token|x-api-key|(?:proxy-)?authorization|(?:set-)?cookie|benchmark_vault_key|vault_master_key|treg_api_token|openai_api_key|anthropic_api_key|gemini_api_key|client_secret|access_token|refresh_token|api_key)"?\s*[:=]\s*")([^"]*)(")/gi,
     "$1[REDACTED]$3"
   );
-  // 2. Unquoted header / env-var style tokens
-  out = out.replace(/(x-treg-token\s*[:=]\s*)([^\s"',;}\]]+)/gi, "$1[REDACTED]");
-  out = out.replace(/(x-api-key\s*[:=]\s*)([^\s"',;}\]]+)/gi, "$1[REDACTED]");
+  // 1b. Single-quoted header / key=value secret fields (e.g. X-Treg-Token: 'SYNTH', X-Treg-Token='SYNTH', Cookie: 'sid=1')
   out = out.replace(
-    /((?:proxy-)?authorization\s*[:=]\s*(?:bearer|basic)\s+)([^\s"',;}\]]+)/gi,
+    /('?(?:x-treg-token|x-api-key|(?:proxy-)?authorization|(?:set-)?cookie|benchmark_vault_key|vault_master_key|treg_api_token|openai_api_key|anthropic_api_key|gemini_api_key|client_secret|access_token|refresh_token|api_key)'?\s*[:=]\s*')([^']*)(')/gi,
+    "$1[REDACTED]$3"
+  );
+  // 2. Unquoted header / env-var style tokens (idempotent against [REDACTED])
+  out = out.replace(
+    /(x-treg-token\s*[:=]\s*)(?:\[REDACTED\]|[^\s"',;}\]]+)/gi,
     "$1[REDACTED]"
   );
-  out = out.replace(/(\b(?:set-)?cookie\s*:\s*)([^\r\n"}\]]+)/gi, "$1[REDACTED]");
   out = out.replace(
-    /(\b(?:BENCHMARK_VAULT_KEY|VAULT_MASTER_KEY|TREG_API_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|CLIENT_SECRET|ACCESS_TOKEN|REFRESH_TOKEN|API_KEY)\s*[:=]\s*["']?)([^\s"',;}\]]+)/gi,
+    /(x-api-key\s*[:=]\s*)(?:\[REDACTED\]|[^\s"',;}\]]+)/gi,
     "$1[REDACTED]"
   );
-  // 3. Standalone Basic <base64> credentials when base64 decodes to user:pass
-  out = out.replace(/\b(Basic\s+)([A-Za-z0-9+/]{8,}={0,2})\b/g, (match, prefix, b64) => {
-    try {
-      const decoded = Buffer.from(b64, "base64").toString("utf8");
-      if (decoded.includes(":")) {
-        return `${prefix}[REDACTED]`;
+  out = out.replace(
+    /((?:proxy-)?authorization\s*[:=]\s*(?:bearer|basic)\s+)(?:"[^"]*"|'[^']*'|\[REDACTED\]|[^\s"',;}\]]+)/gi,
+    "$1[REDACTED]"
+  );
+  // Full Cookie / Set-Cookie header values (including quoted values like Cookie: sid="SYNTH"; other=1)
+  out = out.replace(
+    /(\b(?:set-)?cookie\s*:\s*)(?!["'])(?:[^\r\n"}\\]|\\.|(?<==)"(?:[^"\\\r\n]|\\.)*")+/gi,
+    "$1[REDACTED]"
+  );
+  out = out.replace(
+    /(\b(?:BENCHMARK_VAULT_KEY|VAULT_MASTER_KEY|TREG_API_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|CLIENT_SECRET|ACCESS_TOKEN|REFRESH_TOKEN|API_KEY)\s*[:=]\s*)(?:\[REDACTED\]|[^\s"',;}\]]+)/gi,
+    "$1[REDACTED]"
+  );
+  // 3. Standalone Basic <base64> credentials (including short creds like Basic YTpi -> "a:b")
+  out = out.replace(
+    /\b(Basic\s+)(\[REDACTED\]|[A-Za-z0-9+/]{4,}={0,2})(?=[\s"',;}\]|)]|$)/g,
+    (match, prefix, b64) => {
+      if (b64 === "[REDACTED]") return match;
+      try {
+        const decoded = Buffer.from(b64, "base64").toString("utf8");
+        const reEncoded = Buffer.from(decoded, "utf8").toString("base64");
+        if (
+          decoded.includes(":") &&
+          !/[\u0000-\u0008\u000e-\u001f\ufffd]/.test(decoded) &&
+          (reEncoded === b64 ||
+            reEncoded.replace(/=+$/, "") === b64.replace(/=+$/, ""))
+        ) {
+          return `${prefix}[REDACTED]`;
+        }
+      } catch {
+        // ignore invalid base64
       }
-    } catch {
-      // ignore invalid base64
+      return match;
     }
-    return match;
-  });
+  );
   // 4. Embedded URL userinfo (https://user:pass@host or https://token@host)
   out = out.replace(/(https?:\/\/)([^/\s@"'<>]+@)/gi, "$1[REDACTED]@");
-  // 5. Sensitive URL query parameters
+  // 5. Sensitive URL query parameters (inspecting URLSearchParams-decoded keys so %61ccess_token=... is caught; idempotent)
   out = out.replace(
-    /([?&](?:access_token|api_key|apikey|token|secret|client_secret|refresh_token|password|passwd)=)([^&#\s"'<>}\]]+)/gi,
-    "$1[REDACTED]"
+    /([?&])([^=&#\s"'<>}\]]+)=((?:\[REDACTED\]|[^&#\s"'<>}\]]+))/gi,
+    (match, sep: string, rawKey: string, rawVal: string) => {
+      const decodedKey = decodeQueryParamKey(rawKey).trim();
+      if (SENSITIVE_QUERY_PARAM_RE.test(decodedKey)) {
+        return `${sep}${rawKey}=[REDACTED]`;
+      }
+      return `${sep}${rawKey}=${rawVal}`;
+    }
   );
   // 6. Realistic Treg token shapes (preserving safe identifiers like treg_meta_ads)
   out = out.replace(/\btreg_[A-Za-z0-9_\-.]{10,}\b/g, (match) => {

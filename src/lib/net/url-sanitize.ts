@@ -74,6 +74,7 @@ export function escapeMarkdownUrl(
   const safe = sanitizeHttpUrl(rawUrl, baseUrl);
   if (!safe) return null;
   return safe
+    .replace(/\|/g, "%7C")
     .replace(/\(/g, "%28")
     .replace(/\)/g, "%29")
     .replace(/</g, "%3C")
