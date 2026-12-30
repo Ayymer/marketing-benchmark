@@ -20,7 +20,7 @@
     "v2:format": "biome format --write",
     "v2:typecheck": "pnpm --filter @perca/core run build && pnpm --filter '@perca/*' run typecheck",
     "v2:build": "pnpm --filter @perca/core run build && pnpm --filter @perca/api run build && pnpm --filter @perca/web run build",
-    "v2:check:api": "pnpm biome check apps/api && pnpm --filter @perca/api typecheck && pnpm --filter @perca/api test",
+    "v2:check:api": "pnpm --filter @perca/core run build && pnpm biome check apps/api && pnpm --filter @perca/api typecheck && pnpm --filter @perca/api test",
     "v2:test": "pnpm --filter '@perca/*' run test",
     "v2:migrate:sqlite": "pnpm --filter @perca/core run build && node packages/core/dist/migration/cli.js",
     "v2:dev:api": "pnpm --filter @perca/api run dev",

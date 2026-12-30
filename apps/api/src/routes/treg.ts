@@ -56,7 +56,34 @@ async function claimPaidJobById(
   pool: pg.Pool,
   boss: PaidBossProducer,
   jobId: string,
+  explicitPgBossSchema?: string,
 ): Promise<SyncClaimOutcome> {
+  // Prefer an explicit validated pg-boss schema before falling back to SQL discovery.
+  if (explicitPgBossSchema !== undefined) {
+    const validatedSchema = assertPgIdentifier(
+      explicitPgBossSchema,
+      "pg-boss schema",
+    );
+    const updated = await pool.query<{ id: string }>(
+      `UPDATE "${validatedSchema}".job
+       SET state = 'active',
+           started_on = now(),
+           retry_count = CASE WHEN started_on IS NOT NULL THEN retry_count + 1 ELSE retry_count END
+       WHERE name = $1
+         AND id = $2::uuid
+         AND state = 'created'
+       RETURNING id`,
+      [TREG_PAID_QUEUE_NAME, jobId],
+    );
+
+    if ((updated.rowCount ?? 0) === 1) {
+      return { kind: "claimed", manageCompletion: true };
+    }
+
+    // Worker or reconciler already moved this exact job out of `created`.
+    return { kind: "wait_for_worker" };
+  }
+
   if (typeof boss.getJobById !== "function") {
     return { kind: "wait_for_worker" };
   }
@@ -171,6 +198,8 @@ export interface TregRouteDeps {
   safeFetch?: SafeFetchPort;
   priceFetcher?: TregPriceFetcher;
   boss?: PaidBossProducer;
+  /** Optional explicit pg-boss schema name (validated via `assertPgIdentifier`). */
+  pgBossSchema?: string;
   now?: () => Date;
 }
 
@@ -247,6 +276,10 @@ function mapTregError(err: unknown, fallbackMessage: string): HttpError {
 }
 
 export function createTregRouter(deps: TregRouteDeps = {}) {
+  const validatedPgBossSchema =
+    deps.pgBossSchema !== undefined
+      ? assertPgIdentifier(deps.pgBossSchema, "pg-boss schema")
+      : undefined;
   const resolveDb = (c: { get: (k: "db") => AppDb | undefined }): AppDb =>
     c.get("db") ?? (deps.getDb ? deps.getDb() : getAppDb(c as never));
 
@@ -374,7 +407,12 @@ export function createTregRouter(deps: TregRouteDeps = {}) {
           }
 
           const syncBoss = deps.boss as BossWithCompletion;
-          const claim = await claimPaidJobById(pool, deps.boss, enqueued.jobId);
+          const claim = await claimPaidJobById(
+            pool,
+            deps.boss,
+            enqueued.jobId,
+            validatedPgBossSchema,
+          );
 
           if (claim.kind === "wait_for_worker") {
             const detail = await waitForPaidRunCompletion(

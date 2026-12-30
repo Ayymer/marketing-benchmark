@@ -198,54 +198,48 @@ function resolveClientRateLimitKey(
   return "peer:unknown";
 }
 
-export function createInvitesSettingsRouter(appBaseUrl: string): Hono<AppEnv> {
-  const router = new Hono<AppEnv>();
+export function createInvitesSettingsRouter(appBaseUrl: string) {
+  return new Hono<AppEnv>()
+    .use("*", requireOwner(), requireCapability("settings:invites"))
+    .get("/", async (c) => {
+      const db = getAppDb(c);
+      const principal = requirePrincipal(c);
+      const invites = await listWorkspaceInvites(db, principal.workspaceId);
+      return c.json({ invites }, 200);
+    })
+    .post("/", validateRequest("json", createInviteSchema), async (c) => {
+      const db = getAppDb(c);
+      const principal = requirePrincipal(c);
+      const body = c.req.valid("json");
 
-  router.use("*", requireOwner(), requireCapability("settings:invites"));
+      const result = await createWorkspaceInvite(db, {
+        workspaceId: principal.workspaceId,
+        invitedByUserId: principal.userId,
+        email: body.email,
+        role: body.role,
+        expiresInHours: body.expiresInHours,
+        appBaseUrl,
+      });
 
-  router.get("/", async (c) => {
-    const db = getAppDb(c);
-    const principal = requirePrincipal(c);
-    const invites = await listWorkspaceInvites(db, principal.workspaceId);
-    return c.json({ invites }, 200);
-  });
+      return c.json(result, 201);
+    })
+    .delete("/:id", async (c) => {
+      const db = getAppDb(c);
+      const principal = requirePrincipal(c);
+      const inviteId = c.req.param("id");
 
-  router.post("/", validateRequest("json", createInviteSchema), async (c) => {
-    const db = getAppDb(c);
-    const principal = requirePrincipal(c);
-    const body = c.req.valid("json");
+      const revoked = await revokeWorkspaceInvite(
+        db,
+        principal.workspaceId,
+        inviteId,
+        principal.userId,
+      );
+      if (!revoked) {
+        throw new HttpError(404, "NOT_FOUND", "Invite not found.");
+      }
 
-    const result = await createWorkspaceInvite(db, {
-      workspaceId: principal.workspaceId,
-      invitedByUserId: principal.userId,
-      email: body.email,
-      role: body.role,
-      expiresInHours: body.expiresInHours,
-      appBaseUrl,
+      return c.json({ invite: revoked, revoked: true }, 200);
     });
-
-    return c.json(result, 201);
-  });
-
-  router.delete("/:id", async (c) => {
-    const db = getAppDb(c);
-    const principal = requirePrincipal(c);
-    const inviteId = c.req.param("id");
-
-    const revoked = await revokeWorkspaceInvite(
-      db,
-      principal.workspaceId,
-      inviteId,
-      principal.userId,
-    );
-    if (!revoked) {
-      throw new HttpError(404, "NOT_FOUND", "Invite not found.");
-    }
-
-    return c.json({ invite: revoked, revoked: true }, 200);
-  });
-
-  return router;
 }
 
 export interface CreateAcceptInviteRouterOptions {
@@ -257,8 +251,7 @@ export interface CreateAcceptInviteRouterOptions {
 
 export function createAcceptInviteRouter(
   options: CreateAcceptInviteRouterOptions,
-): Hono<AppEnv> {
-  const router = new Hono<AppEnv>();
+) {
   const cookiePrefix = options.cookiePrefix ?? DEFAULT_COOKIE_PREFIX;
   const maxAttempts =
     options.rateLimit?.maxAttempts ?? DEFAULT_RATE_LIMIT_MAX_ATTEMPTS;
@@ -285,84 +278,86 @@ export function createAcceptInviteRouter(
       .filter((ip): ip is string => Boolean(ip)),
   );
 
-  // 1. Hard request body size cap (8 KiB) before JSON parsing.
-  router.use(
-    "*",
-    bodyLimit({
-      maxSize: MAX_ACCEPT_INVITE_BODY_BYTES,
-      onError: (c) =>
-        jsonError(
+  return (
+    new Hono<AppEnv>()
+      // 1. Hard request body size cap (8 KiB) before JSON parsing.
+      .use(
+        "*",
+        bodyLimit({
+          maxSize: MAX_ACCEPT_INVITE_BODY_BYTES,
+          onError: (c) =>
+            jsonError(
+              c,
+              413,
+              "PAYLOAD_TOO_LARGE",
+              "Request body exceeds maximum allowed size.",
+            ),
+        }),
+      )
+      // 2. Per-peer-client rate limit before JSON/DB work (ignores untrusted forwarding headers).
+      .use("*", async (c, next) => {
+        const clientKey = resolveClientRateLimitKey(
           c,
-          413,
-          "PAYLOAD_TOO_LARGE",
-          "Request body exceeds maximum allowed size.",
-        ),
-    }),
-  );
-
-  // 2. Per-peer-client rate limit before JSON/DB work (ignores untrusted forwarding headers).
-  router.use("*", async (c, next) => {
-    const clientKey = resolveClientRateLimitKey(
-      c,
-      trustedProxySet,
-      options.rateLimit?.resolvePeerAddress,
-    );
-    const ipResult = ipLimiter.consume(clientKey);
-    if (!ipResult.allowed) {
-      c.header("Retry-After", String(ipResult.retryAfterSec));
-      return jsonError(
-        c,
-        429,
-        "RATE_LIMITED",
-        "Too many invitation acceptance attempts. Try again later.",
-      );
-    }
-    await next();
-    return undefined;
-  });
-
-  router.post("/", validateRequest("json", acceptInviteSchema), async (c) => {
-    const db = options.getDb();
-    const body = c.req.valid("json");
-
-    // 3. Optional Better Auth session proof for already-registered users joining another workspace.
-    let authenticatedUser: AuthenticatedInviteAcceptor | null = null;
-    const cookieHeader = c.req.header("cookie");
-    if (hasBetterAuthSessionCookie(cookieHeader, cookiePrefix)) {
-      const sanitizedHeaders = new Headers(c.req.raw.headers);
-      sanitizedHeaders.delete(SPOOFABLE_ACTOR_HEADER);
-      const sessionOutcome = await options.getAuth().api.getSession({
-        headers: sanitizedHeaders,
-        returnHeaders: true,
-      });
-      const setCookies = extractSetCookieHeaders(sessionOutcome.headers);
-      applySetCookiesToContext(c, setCookies);
-      if (sessionOutcome.response?.session && sessionOutcome.response.user) {
-        authenticatedUser = {
-          userId: sessionOutcome.response.user.id,
-          email: sessionOutcome.response.user.email,
-        };
-      }
-    }
-
-    // 4. Charge per-invite/recipient budget ONLY after matching a real invite token.
-    const accepted = await acceptWorkspaceInvite(db, {
-      ...body,
-      authenticatedUser,
-      onMatchedInvite: (matched) => {
-        const inviteResult = inviteLimiter.consume(`inv:${matched.id}`);
-        if (!inviteResult.allowed) {
-          c.header("Retry-After", String(inviteResult.retryAfterSec));
-          throw new HttpError(
+          trustedProxySet,
+          options.rateLimit?.resolvePeerAddress,
+        );
+        const ipResult = ipLimiter.consume(clientKey);
+        if (!ipResult.allowed) {
+          c.header("Retry-After", String(ipResult.retryAfterSec));
+          return jsonError(
+            c,
             429,
             "RATE_LIMITED",
-            "Too many attempts for this invitation. Try again later.",
+            "Too many invitation acceptance attempts. Try again later.",
           );
         }
-      },
-    });
-    return c.json(accepted, 201);
-  });
+        await next();
+        return undefined;
+      })
+      .post("/", validateRequest("json", acceptInviteSchema), async (c) => {
+        const db = options.getDb();
+        const body = c.req.valid("json");
 
-  return router;
+        // 3. Optional Better Auth session proof for already-registered users joining another workspace.
+        let authenticatedUser: AuthenticatedInviteAcceptor | null = null;
+        const cookieHeader = c.req.header("cookie");
+        if (hasBetterAuthSessionCookie(cookieHeader, cookiePrefix)) {
+          const sanitizedHeaders = new Headers(c.req.raw.headers);
+          sanitizedHeaders.delete(SPOOFABLE_ACTOR_HEADER);
+          const sessionOutcome = await options.getAuth().api.getSession({
+            headers: sanitizedHeaders,
+            returnHeaders: true,
+          });
+          const setCookies = extractSetCookieHeaders(sessionOutcome.headers);
+          applySetCookiesToContext(c, setCookies);
+          if (
+            sessionOutcome.response?.session &&
+            sessionOutcome.response.user
+          ) {
+            authenticatedUser = {
+              userId: sessionOutcome.response.user.id,
+              email: sessionOutcome.response.user.email,
+            };
+          }
+        }
+
+        // 4. Charge per-invite/recipient budget ONLY after matching a real invite token.
+        const accepted = await acceptWorkspaceInvite(db, {
+          ...body,
+          authenticatedUser,
+          onMatchedInvite: (matched) => {
+            const inviteResult = inviteLimiter.consume(`inv:${matched.id}`);
+            if (!inviteResult.allowed) {
+              c.header("Retry-After", String(inviteResult.retryAfterSec));
+              throw new HttpError(
+                429,
+                "RATE_LIMITED",
+                "Too many attempts for this invitation. Try again later.",
+              );
+            }
+          },
+        });
+        return c.json(accepted, 201);
+      })
+  );
 }

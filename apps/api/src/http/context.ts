@@ -1,8 +1,26 @@
+import type {
+  MediaCachePort,
+  SafeFetchPort,
+  UrlValidatorPort,
+} from "@perca/core";
 import type { AppDb } from "@perca/core/db";
+import type { MediaCacheRuntimeDeps } from "@perca/core/media";
+import type {
+  PaidBossProducer,
+  TregPaidTransport,
+  TregPriceFetcher,
+} from "@perca/core/paid";
+import type { StorageProvider } from "@perca/core/storage";
+import type { VaultKeyProviderOptions } from "@perca/core/vault";
 import type { Context, Hono } from "hono";
 import type pg from "pg";
 import type { AuthInstance, PasswordVerifyFn } from "../auth/index.js";
 import type { AuthPrincipal } from "../auth/rbac.js";
+import type { EnqueueMediaCacheInput } from "../routes/media.js";
+import type {
+  Layer1RunEnqueueInput,
+  Layer1SyncOutcome,
+} from "../routes/runs.js";
 import { HttpError } from "./errors.js";
 
 export interface AppVariables {
@@ -63,9 +81,41 @@ export interface AppDependencies {
   cookiePrefix?: string;
   passwordVerify?: PasswordVerifyFn;
   acceptInviteRateLimit?: AcceptInviteRateLimitOptions;
+  /** Optional object/blob storage provider for captures and media cache. */
+  storage?: StorageProvider;
+  /** Optional media cache runtime deps (Group A) or MediaCachePort (Group B). */
+  mediaCache?: MediaCacheRuntimeDeps | MediaCachePort;
+  /** Optional Vault KEK provider options for encrypted connector secrets. */
+  vaultOptions?: VaultKeyProviderOptions;
+  /** Optional Treg transport override (free + paid). */
+  tregTransport?: TregPaidTransport;
+  /** Optional SSRF-hardened fetch port override. */
+  safeFetch?: SafeFetchPort;
+  /** Optional SSRF URL validator override. */
+  urlValidator?: UrlValidatorPort;
+  /** Optional pg-boss producer for durable paid execution queue. */
+  boss?: PaidBossProducer;
+  /** Optional explicit pg-boss schema name (validated via `assertPgIdentifier`). */
+  pgBossSchema?: string;
+  /** Optional async Layer 1 run enqueue callback. */
+  enqueueLayer1Run?: (
+    input: Layer1RunEnqueueInput,
+  ) => Promise<string> | Promise<void>;
+  /** Optional synchronous Layer 1 run execution callback (`?sync=1`). */
+  runLayer1Sync?: (
+    input: Layer1RunEnqueueInput,
+  ) => Promise<Layer1SyncOutcome> | Promise<void>;
+  /** Optional async media cache job enqueue callback. */
+  enqueueMediaCache?: (
+    input: EnqueueMediaCacheInput,
+  ) => Promise<{ jobId: string } | string>;
+  /** Optional custom price fetcher for offline deterministic Treg quote/execute. */
+  priceFetcher?: TregPriceFetcher;
+  /** Optional clock override for deterministic Treg TTL/lease tests. */
+  now?: () => Date;
   /**
-   * Modular route registration hook so downstream slices (M3b+) can mount
-   * domain route groups without modifying auth or core HTTP plumbing files.
+   * Modular route registration hook so tests and downstream extensions can
+   * mount custom routes or override defaults without modifying core auth plumbing.
    */
   registerRoutes?: AppRouteRegistrar;
 }
