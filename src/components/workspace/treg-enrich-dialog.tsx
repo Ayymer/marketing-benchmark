@@ -6,6 +6,11 @@ import { AlertCircle, AlertTriangle, CheckCircle2, Coins, ShieldCheck, X } from 
 import { NotraButton, NotraSpinner, NotraStatusBadge } from "@/components/notra/primitives";
 import type { BrandInput } from "@/lib/types";
 import type { TregExecuteResult, TregQuoteResult } from "@/lib/treg/connector";
+import {
+  ALLOWLISTED_TREG_ENDPOINT,
+  SCRAPECREATORS_TREG_ENDPOINT,
+  type AllowlistedTregEndpoint,
+} from "@/lib/treg/endpoints";
 import { getStatusDisplay } from "@/lib/ui/labels";
 import { formatUsd } from "@/lib/utils";
 
@@ -86,6 +91,8 @@ export function TregEnrichDialog({
 }) {
   const pinnedBrands = brands.filter((b) => Boolean(b.overrides.metaPageId?.trim()));
   const [selectedIds, setSelectedIds] = React.useState<string[]>([]);
+  const [selectedEndpoint, setSelectedEndpoint] =
+    React.useState<AllowlistedTregEndpoint>(SCRAPECREATORS_TREG_ENDPOINT);
   const [quote, setQuote] = React.useState<TregQuoteResult | null>(null);
   const [execResult, setExecResult] = React.useState<TregExecuteResult | null>(null);
   const [loading, setLoading] = React.useState(false);
@@ -98,6 +105,7 @@ export function TregEnrichDialog({
       } else {
         setSelectedIds(pinnedBrands.map((b) => b.id));
       }
+      setSelectedEndpoint(SCRAPECREATORS_TREG_ENDPOINT);
       setQuote(null);
       setExecResult(null);
       setError(null);
@@ -122,7 +130,10 @@ export function TregEnrichDialog({
         {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ brandIds: selectedIds }),
+          body: JSON.stringify({
+            brandIds: selectedIds,
+            endpoint: selectedEndpoint,
+          }),
         }
       );
       const json = await res.json();
@@ -183,8 +194,8 @@ export function TregEnrichDialog({
                   className={`text-xs text-muted-foreground ${devMode ? "font-mono" : ""}`}
                 >
                   {devMode
-                    ? "virloai.meta-ads.library.advertiser (single page)"
-                    : "Fetch active Meta ads with upfront cost approval"}
+                    ? `${selectedEndpoint} (single page)`
+                    : "Fetch active Meta ads sorted by impressions with upfront cost approval"}
                 </Dialog.Description>
               </div>
             </div>
@@ -328,6 +339,56 @@ export function TregEnrichDialog({
                   ))}
                 </div>
               </div>
+
+              {devMode ? (
+                <div className="space-y-1.5">
+                  <label className="text-[11px] font-medium text-foreground block">
+                    Treg Provider Endpoint
+                  </label>
+                  <select
+                    value={selectedEndpoint}
+                    onChange={(e) => {
+                      setQuote(null);
+                      setSelectedEndpoint(e.target.value as AllowlistedTregEndpoint);
+                    }}
+                    className="w-full rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs font-mono"
+                  >
+                    <option value={SCRAPECREATORS_TREG_ENDPOINT}>
+                      scrapecreators.v1-facebook-adlibrary-company-ads (~$0.00188/call · default)
+                    </option>
+                    <option value={ALLOWLISTED_TREG_ENDPOINT}>
+                      virloai.meta-ads.library.advertiser (~$0.01/call · fallback)
+                    </option>
+                  </select>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between text-[11px] text-muted-foreground rounded-lg border border-border/70 bg-muted/30 px-3 py-2">
+                  <span>
+                    Source:{" "}
+                    <strong className="text-foreground">
+                      {selectedEndpoint === SCRAPECREATORS_TREG_ENDPOINT
+                        ? "ScrapeCreators (Rich creatives & impression order)"
+                        : "Virlo Meta Ads (Fallback)"}
+                    </strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuote(null);
+                      setSelectedEndpoint((prev) =>
+                        prev === SCRAPECREATORS_TREG_ENDPOINT
+                          ? ALLOWLISTED_TREG_ENDPOINT
+                          : SCRAPECREATORS_TREG_ENDPOINT
+                      );
+                    }}
+                    className="text-indigo-700 hover:underline font-medium cursor-pointer"
+                  >
+                    {selectedEndpoint === SCRAPECREATORS_TREG_ENDPOINT
+                      ? "Use fallback"
+                      : "Use default"}
+                  </button>
+                </div>
+              )}
 
               {quote && (
                 <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-4 space-y-2.5 text-xs">

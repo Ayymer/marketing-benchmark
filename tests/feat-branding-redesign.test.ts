@@ -1177,6 +1177,6 @@ describe("Branding Tab Redesign, Visual Gallery, Free Theme Pilot & Cited Draft 
       adsVal: storedVal,
     });
     expect(pilotFromObs.creatives.rawSavedAdCount).toBe(260);
-    expect(pilotFromObs.creatives.matchingCount).toBe(10);
+    expect(pilotFromObs.creatives.matchingCount).toBe(100);
   });
 });

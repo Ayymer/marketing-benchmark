@@ -638,29 +638,29 @@ describe("v0.4.1 Foundation Hardening Regression Suite (B1–B11 & P1)", () => {
     const cacheRows = await db.select().from(collectorCache);
     expect(cacheRows).toHaveLength(0); // NEVER cached malformed payload!
 
-    // 5. >10 reordered ads: completeAdIds captures all 15 IDs so reordering produces unchanged (0 removals)
-    const fifteenAds = Array.from({ length: 15 }, (_, i) => ({
+    // 5. >100 reordered ads: completeAdIds captures all 105 IDs so reordering produces unchanged (0 removals)
+    const manyAds = Array.from({ length: 105 }, (_, i) => ({
       id: `ad_${i + 1}`,
       headline: `Headline ${i + 1}`,
     }));
     const payloadA = parseTregAdvertiserPayload(
-      JSON.stringify({ data: fifteenAds, total_count: 15, pagination: { has_more: false } }),
+      JSON.stringify({ data: manyAds, total_count: 105, pagination: { has_more: false } }),
       { country: "FR", metaPageId: "999888777" },
       "call_1",
       "confirmed"
     );
     const payloadB = parseTregAdvertiserPayload(
       JSON.stringify({
-        data: [...fifteenAds].reverse(),
-        total_count: 15,
+        data: [...manyAds].reverse(),
+        total_count: 105,
         pagination: { has_more: false },
       }),
       { country: "FR", metaPageId: "999888777" },
       "call_2",
       "confirmed"
     );
-    expect(payloadA.sampleAds).toHaveLength(10);
-    expect(payloadA.completeAdIds).toHaveLength(15);
+    expect(payloadA.sampleAds).toHaveLength(100);
+    expect(payloadA.completeAdIds).toHaveLength(105);
 
     const makeAdsObs = (val: PaidAdsValue): ObservationRecord => ({
       id: crypto.randomUUID(),
@@ -692,13 +692,15 @@ describe("v0.4.1 Foundation Hardening Regression Suite (B1–B11 & P1)", () => {
     expect(diffReordered.removed).toEqual([]);
     expect(diffReordered.added).toEqual([]);
 
-    // And a legacy 10-item sample slice without completeAdIds when 15 ads exist MUST be incomparable (never false removals)
+    // And a legacy partial sample slice without completeAdIds when 105 ads exist MUST be incomparable (never false removals)
     const legacySliceA: PaidAdsValue = {
       ...payloadA,
+      sampleAds: payloadA.sampleAds?.slice(0, 10),
       completeAdIds: null,
     };
     const legacySliceB: PaidAdsValue = {
       ...payloadB,
+      sampleAds: payloadB.sampleAds?.slice(0, 10),
       completeAdIds: null,
     };
     const diffLegacySlice = compareCapabilityObservations({

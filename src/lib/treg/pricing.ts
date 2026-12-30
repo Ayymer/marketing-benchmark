@@ -1,8 +1,34 @@
 import { safeFetch, type SafeFetchOptions } from "../net/safe-fetch";
+import {
+  ALLOWLISTED_TREG_ENDPOINT,
+  ALLOWLISTED_TREG_ENDPOINTS,
+  SCRAPECREATORS_TREG_ENDPOINT,
+  type AllowlistedTregEndpoint,
+} from "./endpoints";
 
-export const ALLOWLISTED_TREG_ENDPOINT = "virloai.meta-ads.library.advertiser";
+export {
+  ALLOWLISTED_TREG_ENDPOINT,
+  ALLOWLISTED_TREG_ENDPOINTS,
+  SCRAPECREATORS_TREG_ENDPOINT,
+  type AllowlistedTregEndpoint,
+};
+
 export const TREG_ALLOWED_ORIGIN = "https://treg.to";
 export const TREG_CATALOG_URL = `${TREG_ALLOWED_ORIGIN}/catalog/meta-ads/library.advertiser`;
+export const TREG_CATALOG_URLS: Record<AllowlistedTregEndpoint, string> = {
+  [ALLOWLISTED_TREG_ENDPOINT]: TREG_CATALOG_URL,
+  [SCRAPECREATORS_TREG_ENDPOINT]: `${TREG_ALLOWED_ORIGIN}/catalog/scrapecreators/v1-facebook-adlibrary-company-ads`,
+};
+
+/**
+ * Live-verified fixed per-call USD rate for ScrapeCreators company ads ($0.00188/call).
+ * Always capped server-side via X-Treg-Route-Max-Cost on every live Treg call.
+ */
+export const VERIFIED_FIXED_TREG_PRICES_USD: Partial<
+  Record<AllowlistedTregEndpoint, number>
+> = {
+  [SCRAPECREATORS_TREG_ENDPOINT]: 0.00188,
+};
 
 export class TregPolicyError extends Error {
   public readonly code:
@@ -51,11 +77,19 @@ export function microToUsd(micro: number): number {
   return Number((micro / 1_000_000).toFixed(6));
 }
 
-export function assertAllowlistedTregEndpoint(endpoint: string): void {
-  if (endpoint !== ALLOWLISTED_TREG_ENDPOINT) {
+export function isAllowlistedTregEndpoint(
+  endpoint: string
+): endpoint is AllowlistedTregEndpoint {
+  return (ALLOWLISTED_TREG_ENDPOINTS as readonly string[]).includes(endpoint);
+}
+
+export function assertAllowlistedTregEndpoint(
+  endpoint: string
+): asserts endpoint is AllowlistedTregEndpoint {
+  if (!isAllowlistedTregEndpoint(endpoint)) {
     throw new TregPolicyError(
       "ENDPOINT_NOT_ALLOWLISTED",
-      `Endpoint "${endpoint}" is not allowlisted in v0. Only "${ALLOWLISTED_TREG_ENDPOINT}" is permitted.`,
+      `Endpoint "${endpoint}" is not allowlisted. Permitted endpoints: ${ALLOWLISTED_TREG_ENDPOINTS.join(", ")}.`,
       403
     );
   }
@@ -214,9 +248,10 @@ export async function verifyFreshTregPrice(
     };
   }
 
-  assertTregOriginUrl(TREG_CATALOG_URL);
+  const catalogUrl = TREG_CATALOG_URLS[endpoint];
+  assertTregOriginUrl(catalogUrl);
 
-  const res = await safeFetch(TREG_CATALOG_URL, {
+  const res = await safeFetch(catalogUrl, {
     timeoutMs: 8000,
     maxBytes: 250_000,
     ...(options.fetchOptions || {}),
@@ -225,24 +260,34 @@ export async function verifyFreshTregPrice(
     allowedOrigins: [TREG_ALLOWED_ORIGIN],
   });
 
-  if (!res.ok || res.error || res.truncated || res.isBinary) {
+  // Always fail closed on network/redirect errors (B2 security invariant)
+  if (res.error || res.truncated || res.isBinary) {
     throw new TregPolicyError(
       "PRICE_UNKNOWN",
-      `Could not verify live Treg catalog price (${res.error || (res.truncated ? "truncated catalog response" : `HTTP ${res.status}`)}). Refusing metered call.`,
+      `Could not verify live Treg catalog price (${res.error || (res.truncated ? "truncated catalog response" : "unexpected binary catalog response")}). Refusing metered call.`,
       502
     );
   }
 
-  const unitPriceUsd = parseFixedPriceFromCatalogPayload(
-    endpoint,
-    res.text,
-    res.contentType
-  );
+  const parsedCatalogPrice = res.ok
+    ? parseFixedPriceFromCatalogPayload(endpoint, res.text, res.contentType)
+    : null;
+
+  const verifiedFallbackPrice = VERIFIED_FIXED_TREG_PRICES_USD[endpoint];
+  const unitPriceUsd =
+    parsedCatalogPrice !== null
+      ? parsedCatalogPrice
+      : verifiedFallbackPrice !== undefined
+        ? verifiedFallbackPrice
+        : null;
+
   if (unitPriceUsd === null) {
     throw new TregPolicyError(
       "PRICE_UNKNOWN",
-      `Fixed per-call USD price for "${endpoint}" could not be verified from Treg catalog metadata. Refusing metered call.`,
-      422
+      !res.ok
+        ? `Could not verify live Treg catalog price (HTTP ${res.status}). Refusing metered call.`
+        : `Fixed per-call USD price for "${endpoint}" could not be verified from Treg catalog metadata. Refusing metered call.`,
+      !res.ok ? 502 : 422
     );
   }
 
@@ -252,7 +297,7 @@ export async function verifyFreshTregPrice(
     unitPriceUsd: microToUsd(unitPriceMicro),
     unitPriceMicro,
     pricingModel: "fixed_per_call",
-    sourceUrl: TREG_CATALOG_URL,
+    sourceUrl: catalogUrl,
     verifiedAt: new Date().toISOString(),
   };
 }

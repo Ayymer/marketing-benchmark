@@ -284,6 +284,54 @@ export interface OffersPricingValue {
   coverageCaveat: string;
 }
 
+export interface EuTargetSummary {
+  locations: string[];
+  ageMin: number | null;
+  ageMax: number | null;
+  gender: string | null;
+  payer: string | null;
+}
+
+export interface EuDemographicBreakdownItem {
+  ageRange: string;
+  male: number;
+  female: number;
+  unknown: number;
+  total: number;
+}
+
+export interface EuDemographics {
+  summary: string | null;
+  malePct: number | null;
+  femalePct: number | null;
+  unknownPct: number | null;
+  topAgeRange: string | null;
+  topAgePct: number | null;
+  breakdown: EuDemographicBreakdownItem[];
+}
+
+export interface PaidAdSampleItem {
+  adArchiveId?: string | null;
+  headline?: string | null;
+  body?: string | null;
+  ctaText?: string | null;
+  platforms?: string[];
+  startDate?: string | null;
+  snapshotUrl?: string | null;
+  displayFormat?: string | null;
+  collationId?: string | null;
+  collationCount?: number | null;
+  imageUrls?: string[];
+  videoPreviewUrl?: string | null;
+  landingUrl?: string | null;
+  impressionRank?: number | null;
+  isEuDsaEligible?: boolean | null;
+  euTotalReach?: number | null;
+  euTargetSummary?: EuTargetSummary | null;
+  euDemographics?: EuDemographics | null;
+  hasVideo?: boolean;
+}
+
 export interface PaidAdsValue {
   mode: "link_only" | "advertiser_snapshot";
   country?: string;
@@ -294,18 +342,7 @@ export interface PaidAdsValue {
   nextCursor?: string | null;
   completeAdIds?: string[] | null;
   allAdIdsStable?: boolean;
-  sampleAds?: Array<{
-    adArchiveId?: string | null;
-    headline?: string | null;
-    body?: string | null;
-    ctaText?: string | null;
-    platforms?: string[];
-    startDate?: string | null;
-    snapshotUrl?: string | null;
-    landingUrl?: string | null;
-    imageUrls?: string[];
-    hasVideo?: boolean;
-  }>;
+  sampleAds?: PaidAdSampleItem[];
   platforms?: Record<
     string,
     {
