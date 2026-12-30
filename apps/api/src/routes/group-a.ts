@@ -34,6 +34,8 @@ export interface GroupARouteDeps {
   safeFetch?: SafeFetchPort;
   urlValidator?: UrlValidatorPort;
   boss?: PaidBossProducer;
+  /** Optional explicit pg-boss schema name (validated via `assertPgIdentifier`). */
+  pgBossSchema?: string;
   enqueueLayer1Run?: (
     input: Layer1RunEnqueueInput,
   ) => Promise<string> | Promise<void>;
@@ -90,6 +92,7 @@ export function createGroupARouter(deps: GroupARouteDeps) {
         safeFetch: deps.safeFetch,
         priceFetcher: deps.priceFetcher,
         boss: deps.boss,
+        pgBossSchema: deps.pgBossSchema,
         now: deps.now,
       }),
     )

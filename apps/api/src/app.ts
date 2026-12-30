@@ -1,6 +1,12 @@
+import type { MediaCachePort } from "@perca/core";
 import { type AppDb, createAppDb, createPgPool } from "@perca/core/db";
+import {
+  createMediaCachePort,
+  type MediaCacheRuntimeDeps,
+} from "@perca/core/media";
 import type { HealthResponse } from "@perca/core/shared";
 import { Hono } from "hono";
+import type pg from "pg";
 import {
   type AuthInstance,
   createAuth,
@@ -20,6 +26,8 @@ import type {
 } from "./http/context.js";
 import { HttpError, handleAppError, jsonError } from "./http/errors.js";
 import { createApiKeysRouter } from "./routes/api-keys.js";
+import { createGroupARouter } from "./routes/group-a.js";
+import { createGroupBRouter } from "./routes/group-b.js";
 import {
   createAcceptInviteRouter,
   createInvitesSettingsRouter,
@@ -37,11 +45,22 @@ function resolveAppBaseUrl(deps?: AppDependencies): string {
     .replace(/\/+$/, "");
 }
 
+function isMediaCachePort(
+  value: MediaCacheRuntimeDeps | MediaCachePort | undefined,
+): value is MediaCachePort {
+  return (
+    Boolean(value) &&
+    typeof (value as MediaCachePort).cacheCampaignAdsMedia === "function" &&
+    typeof (value as MediaCachePort).lookupCachedMediaByUrls === "function"
+  );
+}
+
 export function createApp(deps: AppDependencies = {}) {
   const allowPublicSignup = parseAllowPublicSignup(deps.allowPublicSignup);
   const cookiePrefix = deps.cookiePrefix ?? DEFAULT_COOKIE_PREFIX;
   const appBaseUrl = resolveAppBaseUrl(deps);
 
+  let poolInstance: pg.Pool | undefined = deps.pool;
   let dbInstance: AppDb | undefined = deps.db;
   let authInstance: AuthInstance | undefined = deps.auth;
 
@@ -49,8 +68,8 @@ export function createApp(deps: AppDependencies = {}) {
     if (dbInstance) {
       return dbInstance;
     }
-    if (deps.pool) {
-      dbInstance = createAppDb(deps.pool);
+    if (poolInstance) {
+      dbInstance = createAppDb(poolInstance);
       return dbInstance;
     }
     const connectionString = (
@@ -65,13 +84,34 @@ export function createApp(deps: AppDependencies = {}) {
         "Database connection is not configured.",
       );
     }
-    const pool = createPgPool({
+    poolInstance = createPgPool({
       connectionString,
       max: 10,
       application_name: "perca_api",
     });
-    dbInstance = createAppDb(pool);
+    dbInstance = createAppDb(poolInstance);
     return dbInstance;
+  };
+
+  const getPool = (): pg.Pool => {
+    if (poolInstance) {
+      return poolInstance;
+    }
+    const db = getDb();
+    const client = (db as unknown as { $client?: unknown }).$client;
+    if (
+      client &&
+      typeof client === "object" &&
+      typeof (client as pg.Pool).connect === "function"
+    ) {
+      poolInstance = client as pg.Pool;
+      return poolInstance;
+    }
+    throw new HttpError(
+      503,
+      "DATABASE_POOL_UNAVAILABLE",
+      "Postgres pool is required for durable paid execution.",
+    );
   };
 
   const getAuth = (): AuthInstance => {
@@ -99,33 +139,78 @@ export function createApp(deps: AppDependencies = {}) {
     appBaseUrl,
   };
 
-  const app = new Hono<AppEnv>();
+  const providedMediaCachePort = isMediaCachePort(deps.mediaCache)
+    ? deps.mediaCache
+    : undefined;
+  const providedMediaCacheRuntime = !isMediaCachePort(deps.mediaCache)
+    ? deps.mediaCache
+    : undefined;
+  const resolvedStorage = deps.storage ?? providedMediaCacheRuntime?.storage;
+  const groupAMediaCache: MediaCacheRuntimeDeps | undefined =
+    providedMediaCacheRuntime ??
+    (resolvedStorage
+      ? {
+          storage: resolvedStorage,
+          safeFetch: deps.safeFetch,
+        }
+      : undefined);
 
-  app.onError(handleAppError);
-  app.notFound((c) => jsonError(c, 404, "NOT_FOUND", "Route not found."));
+  let lazyMediaCachePort: MediaCachePort | undefined;
+  const groupBMediaCache: MediaCachePort | undefined =
+    providedMediaCachePort ??
+    (groupAMediaCache
+      ? {
+          cacheCampaignAdsMedia(input) {
+            lazyMediaCachePort ??= createMediaCachePort(
+              getDb(),
+              groupAMediaCache,
+            );
+            return lazyMediaCachePort.cacheCampaignAdsMedia(input);
+          },
+          lookupCachedMediaByUrls(workspaceId, urls) {
+            lazyMediaCachePort ??= createMediaCachePort(
+              getDb(),
+              groupAMediaCache,
+            );
+            return lazyMediaCachePort.lookupCachedMediaByUrls(
+              workspaceId,
+              urls,
+            );
+          },
+        }
+      : undefined);
+
+  const baseApp = new Hono<AppEnv>();
+
+  baseApp.onError(handleAppError);
+  baseApp.notFound((c) => jsonError(c, 404, "NOT_FOUND", "Route not found."));
 
   // Unauthenticated health checks
-  const healthHandler = (c: {
-    json: <T>(data: T, status: 200) => Response;
-  }) => {
-    const body: HealthResponse = {
-      ok: true,
-      service: "perca-api",
-    };
-    return c.json(body, 200);
-  };
-  app.get("/health", healthHandler);
-  app.get("/api/health", healthHandler);
+  const withHealth = baseApp
+    .get("/health", (c) => {
+      const body: HealthResponse = {
+        ok: true,
+        service: "perca-api",
+      };
+      return c.json(body, 200);
+    })
+    .get("/api/health", (c) => {
+      const body: HealthResponse = {
+        ok: true,
+        service: "perca-api",
+      };
+      return c.json(body, 200);
+    });
 
   // Fail closed with 400 AMBIGUOUS_AUTH BEFORE auth handlers (covers /api/auth/*,
-  // /api/auth/accept-invite, all /api/* routes, and /mcp).
+  // /api/auth/accept-invite, all /api/* routes, and /mcp + /mcp/*).
+  // Hono's `/mcp/*` matches both `/mcp` and `/mcp/...`, avoiding duplicate execution.
   const ambiguousAuthGuard = createAmbiguousAuthGuard(cookiePrefix);
-  app.use("/api/*", ambiguousAuthGuard);
-  app.use("/mcp", ambiguousAuthGuard);
-  app.use("/mcp/*", ambiguousAuthGuard);
+  baseApp.use("/api/*", ambiguousAuthGuard);
+  baseApp.use("/mcp/*", ambiguousAuthGuard);
 
   // Public invite acceptance (must mount before Better Auth wildcard)
-  app.route(
+  const withAcceptInvite = withHealth.route(
     "/api/auth/accept-invite",
     createAcceptInviteRouter({
       getDb,
@@ -136,34 +221,67 @@ export function createApp(deps: AppDependencies = {}) {
   );
 
   // Public Better Auth endpoints with ALLOW_PUBLIC_SIGNUP and disabled /change-password guards
-  app.use("/api/auth/*", createDisabledPasswordChangeGuard());
-  app.use("/api/auth/*", createPublicSignupGuard(allowPublicSignup));
-  app.all("/api/auth/*", (c) => getAuth().handler(c.req.raw));
+  baseApp.use("/api/auth/*", createDisabledPasswordChangeGuard());
+  baseApp.use("/api/auth/*", createPublicSignupGuard(allowPublicSignup));
+  baseApp.all("/api/auth/*", (c) => getAuth().handler(c.req.raw));
 
-  // Verified authentication middleware for all protected /api/* and /mcp routes
+  // Verified authentication middleware for all protected /api/* and /mcp (+ /mcp/*) routes
   const authMiddleware = createAuthMiddleware({
     getDb,
     getAuth,
     cookiePrefix,
   });
-  app.use("/api/*", authMiddleware);
-  app.use("/mcp", authMiddleware);
-  app.use("/mcp/*", authMiddleware);
+  baseApp.use("/api/*", authMiddleware);
+  baseApp.use("/mcp/*", authMiddleware);
 
-  // Owner-only workspace security management routes
-  app.route("/api/settings/api-keys", createApiKeysRouter());
-  app.route("/api/settings/invites", createInvitesSettingsRouter(appBaseUrl));
-
-  // Extensibility hook for M3b+ disjoint modular route groups
+  // Extensibility hook for tests and custom routes (runs before default Group A/B
+  // routes so test stubs or custom dependency overrides take precedence cleanly).
   if (deps.registerRoutes) {
-    deps.registerRoutes(app, resolvedDeps);
+    deps.registerRoutes(baseApp, resolvedDeps);
   }
 
-  return app;
+  // Mount owner settings, Group A (33 legacy + reconcile), and Group B (66 legacy + agent library)
+  // via chained `.route(...)` so `AppType` preserves full typed Hono RPC inference.
+  const wiredApp = withAcceptInvite
+    .route("/api/settings/api-keys", createApiKeysRouter())
+    .route("/api/settings/invites", createInvitesSettingsRouter(appBaseUrl))
+    .route(
+      "/",
+      createGroupARouter({
+        getDb,
+        getPool,
+        storage: resolvedStorage,
+        mediaCache: groupAMediaCache,
+        vaultOptions: deps.vaultOptions,
+        tregTransport: deps.tregTransport,
+        safeFetch: deps.safeFetch,
+        urlValidator: deps.urlValidator,
+        boss: deps.boss,
+        pgBossSchema: deps.pgBossSchema,
+        enqueueLayer1Run: deps.enqueueLayer1Run,
+        runLayer1Sync: deps.runLayer1Sync,
+        enqueueMediaCache: deps.enqueueMediaCache,
+        priceFetcher: deps.priceFetcher,
+        now: deps.now,
+      }),
+    )
+    .route(
+      "/",
+      createGroupBRouter({
+        getDb,
+        mediaCache: groupBMediaCache,
+        vaultOptions: deps.vaultOptions,
+        safeFetch: deps.safeFetch,
+        urlValidator: deps.urlValidator,
+        tregTransport: deps.tregTransport,
+      }),
+    );
+
+  return wiredApp;
 }
 
 export const app = createApp();
-export type AppType = typeof app;
+export type AppType = ReturnType<typeof createApp>;
 
 export {
   type AuthInstance,

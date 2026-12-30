@@ -943,15 +943,23 @@ export async function enrichCampaignEuReach(
         ...deps,
         domain: scoped.brand.domain,
       });
-      enrichedById.set(adId, {
-        euTotalReach: res.details.euTotalReach,
-        euTargetSummary: res.details.euTargetSummary,
-        euDemographics: res.details.euDemographics,
-        displayFormat: res.details.displayFormat,
-        imageUrls: res.details.imageUrls,
-        videoPreviewUrl: res.details.videoPreviewUrl,
-        landingUrl: res.details.landingUrl,
-      });
+      const hasAnyPatch =
+        hasUsableEuData(res.details) ||
+        Boolean(res.details.displayFormat) ||
+        res.details.imageUrls.length > 0 ||
+        Boolean(res.details.videoPreviewUrl) ||
+        Boolean(res.details.landingUrl);
+      if (hasAnyPatch) {
+        enrichedById.set(adId, {
+          euTotalReach: res.details.euTotalReach,
+          euTargetSummary: res.details.euTargetSummary,
+          euDemographics: res.details.euDemographics,
+          displayFormat: res.details.displayFormat,
+          imageUrls: res.details.imageUrls,
+          videoPreviewUrl: res.details.videoPreviewUrl,
+          landingUrl: res.details.landingUrl,
+        });
+      }
       if (res.cached) cachedCount++;
       if (hasUsableEuData(res.details)) {
         enrichedCount++;
@@ -979,6 +987,33 @@ export async function enrichCampaignEuReach(
         `Ad ${adId}: ${err instanceof Error ? err.message : "EU DSA lookup failed"}`,
       );
     }
+  }
+
+  // Skip DB mutation when no ad returned usable EU data or media backfill so
+  // failed/empty lookups do not needlessly bump `campaigns.revision`.
+  if (enrichedById.size === 0) {
+    const currentCampaigns = await listBrandCampaigns(
+      db,
+      wsId,
+      projectId,
+      brandId,
+      { mediaCache: deps.mediaCache },
+    );
+    const unchanged = currentCampaigns?.find((c) => c.id === campaignId);
+    if (!unchanged) return null;
+
+    return {
+      campaign: unchanged,
+      attemptedCount,
+      enrichedCount,
+      unavailableCount,
+      cachedCount,
+      failedCount,
+      updatedEstimatedReach: false,
+      quotaReached,
+      quotaMessage,
+      warnings,
+    };
   }
 
   const merged = await applyCampaignEuReachEnrichment(
