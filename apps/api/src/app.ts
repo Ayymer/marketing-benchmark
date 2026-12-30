@@ -1,4 +1,8 @@
 import type { MediaCachePort } from "@perca/core";
+import {
+  type CollectorSafeFetchFn,
+  executeLayer1Run,
+} from "@perca/core/collectors";
 import { type AppDb, createAppDb, createPgPool } from "@perca/core/db";
 import {
   createMediaCachePort,
@@ -25,6 +29,7 @@ import type {
   ResolvedAppDependencies,
 } from "./http/context.js";
 import { HttpError, handleAppError, jsonError } from "./http/errors.js";
+import { createMcpRouter } from "./mcp/streamable-http.js";
 import { createApiKeysRouter } from "./routes/api-keys.js";
 import { createGroupARouter } from "./routes/group-a.js";
 import { createGroupBRouter } from "./routes/group-b.js";
@@ -32,6 +37,14 @@ import {
   createAcceptInviteRouter,
   createInvitesSettingsRouter,
 } from "./routes/invites.js";
+import type { EnqueueMediaCacheInput } from "./routes/media.js";
+import type {
+  Layer1RunEnqueueInput,
+  Layer1SyncOutcome,
+} from "./routes/runs.js";
+import { RunEventsHub, resolveRunEventsChannel } from "./sse/hub.js";
+import { createRunEventsRouter } from "./sse/run-events.js";
+import { enqueueLayer1RunJob, enqueueMediaCacheJob } from "./worker/queues.js";
 
 function resolveAppBaseUrl(deps?: AppDependencies): string {
   return (
@@ -59,10 +72,26 @@ export function createApp(deps: AppDependencies = {}) {
   const allowPublicSignup = parseAllowPublicSignup(deps.allowPublicSignup);
   const cookiePrefix = deps.cookiePrefix ?? DEFAULT_COOKIE_PREFIX;
   const appBaseUrl = resolveAppBaseUrl(deps);
+  const resolvedRunEventsChannel =
+    deps.runEventsChannel !== undefined
+      ? resolveRunEventsChannel(deps.runEventsChannel)
+      : (deps.runEventsHub?.channel ?? resolveRunEventsChannel());
 
   let poolInstance: pg.Pool | undefined = deps.pool;
   let dbInstance: AppDb | undefined = deps.db;
   let authInstance: AuthInstance | undefined = deps.auth;
+  let runEventsHubInstance: RunEventsHub | undefined = deps.runEventsHub;
+
+  const getRunEventsHub = (): RunEventsHub => {
+    if (runEventsHubInstance) {
+      return runEventsHubInstance;
+    }
+    runEventsHubInstance = new RunEventsHub({
+      connectionString: deps.databaseUrl,
+      channel: resolvedRunEventsChannel,
+    });
+    return runEventsHubInstance;
+  };
 
   const getDb = (): AppDb => {
     if (dbInstance) {
@@ -240,11 +269,53 @@ export function createApp(deps: AppDependencies = {}) {
     deps.registerRoutes(baseApp, resolvedDeps);
   }
 
-  // Mount owner settings, Group A (33 legacy + reconcile), and Group B (66 legacy + agent library)
-  // via chained `.route(...)` so `AppType` preserves full typed Hono RPC inference.
+  const boss = deps.boss;
+  const resolvedEnqueueLayer1Run =
+    deps.enqueueLayer1Run ??
+    (boss
+      ? (input: Layer1RunEnqueueInput) => enqueueLayer1RunJob(boss, input)
+      : undefined);
+
+  const resolvedEnqueueMediaCache =
+    deps.enqueueMediaCache ??
+    (boss
+      ? (input: EnqueueMediaCacheInput) => enqueueMediaCacheJob(boss, input)
+      : undefined);
+
+  const resolvedRunLayer1Sync =
+    deps.runLayer1Sync ??
+    (async (input: Layer1RunEnqueueInput): Promise<Layer1SyncOutcome> => {
+      const result = await executeLayer1Run(getDb(), input, {
+        safeFetch: deps.safeFetch as CollectorSafeFetchFn | undefined,
+        notifyChannel: resolvedRunEventsChannel,
+        markFailedOnError: true,
+      });
+      return { status: result.status };
+    });
+
+  // Mount owner settings, SSE run events, Streamable HTTP MCP, Group A (33 legacy + reconcile),
+  // and Group B (66 legacy + agent library) via chained `.route(...)` so `AppType` preserves
+  // full typed Hono RPC inference.
   const wiredApp = withAcceptInvite
     .route("/api/settings/api-keys", createApiKeysRouter())
     .route("/api/settings/invites", createInvitesSettingsRouter(appBaseUrl))
+    .route(
+      "/",
+      createRunEventsRouter({
+        hub: deps.runEventsHub,
+        getHub: getRunEventsHub,
+        getDb,
+      }),
+    )
+    .route(
+      "/",
+      createMcpRouter({
+        getDb,
+        appBaseUrl,
+        allowedOrigins: deps.mcpAllowedOrigins,
+        bodyLimitBytes: deps.mcpBodyLimitBytes,
+      }),
+    )
     .route(
       "/",
       createGroupARouter({
@@ -256,11 +327,12 @@ export function createApp(deps: AppDependencies = {}) {
         tregTransport: deps.tregTransport,
         safeFetch: deps.safeFetch,
         urlValidator: deps.urlValidator,
-        boss: deps.boss,
+        boss,
         pgBossSchema: deps.pgBossSchema,
-        enqueueLayer1Run: deps.enqueueLayer1Run,
-        runLayer1Sync: deps.runLayer1Sync,
-        enqueueMediaCache: deps.enqueueMediaCache,
+        notifyChannel: resolvedRunEventsChannel,
+        enqueueLayer1Run: resolvedEnqueueLayer1Run,
+        runLayer1Sync: resolvedRunLayer1Sync,
+        enqueueMediaCache: resolvedEnqueueMediaCache,
         priceFetcher: deps.priceFetcher,
         now: deps.now,
       }),

@@ -24,12 +24,17 @@ export type McpSupportedProtocolVersion =
 export const DEFAULT_MCP_PROTOCOL_VERSION: McpSupportedProtocolVersion =
   "2025-06-18";
 
+/** Default JSON-RPC request body size cap on `POST /mcp` (1 MiB). */
+export const DEFAULT_MCP_BODY_LIMIT_BYTES = 1024 * 1024;
+
 export interface McpRouteDeps {
   getDb?: () => AppDb;
   /** Default allowed browser Origin derived from `appBaseUrl` when `allowedOrigins` is omitted. */
   appBaseUrl?: string;
   /** Explicit list of allowed browser Origins for the strict `Origin` header check. */
   allowedOrigins?: readonly string[];
+  /** Maximum accepted JSON request body size in bytes for `POST /mcp`. Defaults to `1_048_576` (1 MiB). */
+  bodyLimitBytes?: number;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -213,6 +218,75 @@ function mcpHttpError(
   });
 }
 
+type BoundedJsonBodyResult =
+  | { ok: true; value: unknown }
+  | { ok: false; reason: "too_large" | "parse_error" };
+
+async function readBoundedJsonBody(
+  req: Request,
+  maxBytes: number,
+): Promise<BoundedJsonBodyResult> {
+  const rawContentLength = req.headers.get("content-length");
+  if (rawContentLength !== null) {
+    const declaredLength = Number(rawContentLength.trim());
+    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+      return { ok: false, reason: "too_large" };
+    }
+  }
+
+  let rawText: string;
+  if (req.body) {
+    const reader = req.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          return { ok: false, reason: "too_large" };
+        }
+        chunks.push(value);
+      }
+    } catch {
+      return { ok: false, reason: "parse_error" };
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // ignore if already released
+      }
+    }
+
+    const combined = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      combined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    rawText = new TextDecoder().decode(combined);
+  } else {
+    try {
+      const buf = new Uint8Array(await req.arrayBuffer());
+      if (buf.byteLength > maxBytes) {
+        return { ok: false, reason: "too_large" };
+      }
+      rawText = new TextDecoder().decode(buf);
+    } catch {
+      return { ok: false, reason: "parse_error" };
+    }
+  }
+
+  try {
+    return { ok: true, value: JSON.parse(rawText) };
+  } catch {
+    return { ok: false, reason: "parse_error" };
+  }
+}
+
 /**
  * Chained Hono router implementing stateless Streamable HTTP MCP (`/mcp`)
  * serving the **Perche** persona (`serverInfo: { name: "perca-perche", version: "2.0.0" }`)
@@ -220,6 +294,12 @@ function mcpHttpError(
  */
 export function createMcpRouter(deps: McpRouteDeps = {}) {
   const allowedOrigins = buildAllowedOrigins(deps);
+  const maxBodyBytes =
+    deps.bodyLimitBytes !== undefined &&
+    Number.isFinite(deps.bodyLimitBytes) &&
+    deps.bodyLimitBytes > 0
+      ? Math.trunc(deps.bodyLimitBytes)
+      : DEFAULT_MCP_BODY_LIMIT_BYTES;
 
   const resolveDb = (c: { get: (k: "db") => AppDb | undefined }): AppDb =>
     c.get("db") ?? (deps.getDb ? deps.getDb() : getAppDb(c as never));
@@ -302,16 +382,22 @@ export function createMcpRouter(deps: McpRouteDeps = {}) {
         responseProtocolHeader = trimmedVersion;
       }
 
-      // 6. Parse JSON-RPC 2.0 request body.
-      let message: unknown;
-      try {
-        message = await c.req.json();
-      } catch {
+      // 6. Enforce JSON body size limit & parse JSON-RPC 2.0 request body.
+      const parsedBody = await readBoundedJsonBody(c.req.raw, maxBodyBytes);
+      if (!parsedBody.ok) {
+        if (parsedBody.reason === "too_large") {
+          return mcpHttpError(
+            413,
+            "PAYLOAD_TOO_LARGE",
+            `Request body exceeds maximum allowed size of ${maxBodyBytes} bytes.`,
+          );
+        }
         return jsonRpcResponse(
           makeJsonRpcError(null, -32700, "Parse error"),
           400,
         );
       }
+      const message = parsedBody.value;
 
       if (!isPlainObject(message)) {
         return jsonRpcResponse(

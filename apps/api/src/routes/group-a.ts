@@ -36,6 +36,8 @@ export interface GroupARouteDeps {
   boss?: PaidBossProducer;
   /** Optional explicit pg-boss schema name (validated via `assertPgIdentifier`). */
   pgBossSchema?: string;
+  /** Optional Postgres `NOTIFY` channel for compact run events. */
+  notifyChannel?: string;
   enqueueLayer1Run?: (
     input: Layer1RunEnqueueInput,
   ) => Promise<string> | Promise<void>;
@@ -78,6 +80,7 @@ export function createGroupARouter(deps: GroupARouteDeps) {
       "/api",
       createRunsRouter({
         getDb: deps.getDb,
+        notifyChannel: deps.notifyChannel,
         enqueueLayer1Run: deps.enqueueLayer1Run,
         runLayer1Sync: deps.runLayer1Sync,
       }),
@@ -93,6 +96,7 @@ export function createGroupARouter(deps: GroupARouteDeps) {
         priceFetcher: deps.priceFetcher,
         boss: deps.boss,
         pgBossSchema: deps.pgBossSchema,
+        notifyChannel: deps.notifyChannel,
         now: deps.now,
       }),
     )

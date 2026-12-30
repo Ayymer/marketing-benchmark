@@ -200,6 +200,8 @@ export interface TregRouteDeps {
   boss?: PaidBossProducer;
   /** Optional explicit pg-boss schema name (validated via `assertPgIdentifier`). */
   pgBossSchema?: string;
+  /** Optional Postgres `NOTIFY` channel for compact run events. */
+  notifyChannel?: string;
   now?: () => Date;
 }
 
@@ -440,6 +442,7 @@ export function createTregRouter(deps: TregRouteDeps = {}) {
               safeFetch: deps.safeFetch,
               now: deps.now,
               signal: c.req.raw.signal,
+              notifyChannel: deps.notifyChannel,
             });
             if (
               claim.manageCompletion &&
@@ -539,7 +542,7 @@ export function createTregRouter(deps: TregRouteDeps = {}) {
                 actorRole: "owner",
                 auditNote: body.auditNote,
               },
-              { now: deps.now },
+              { now: deps.now, notifyChannel: deps.notifyChannel },
             );
             return c.json({ result }, 200);
           }
@@ -552,6 +555,7 @@ export function createTregRouter(deps: TregRouteDeps = {}) {
             {
               force: body.force,
               now: deps.now,
+              notifyChannel: deps.notifyChannel,
             },
           );
           return c.json({ result }, 200);

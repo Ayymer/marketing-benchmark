@@ -194,11 +194,11 @@ function isLoopbackHost(hostname) {
 }
 
 export function resolveApiKey(options = {}) {
-  const raw =
-    options.apiKey !== undefined
-      ? options.apiKey
-      : (process.env.PERCA_API_KEY ?? process.env.BENCHMARK_API_KEY ?? "");
-  return typeof raw === "string" ? raw.trim() : "";
+  if (options.apiKey !== undefined) {
+    return typeof options.apiKey === "string" ? options.apiKey.trim() : "";
+  }
+  const env = options.env ?? process.env;
+  return (env.PERCA_API_KEY?.trim() || env.BENCHMARK_API_KEY?.trim() || "");
 }
 
 export function normalizeApiBaseUrl(rawUrl, options = {}) {

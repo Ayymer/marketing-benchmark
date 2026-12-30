@@ -1,8 +1,9 @@
-import type {
-  CollectorSafeFetchFn,
-  ConnectorAdapter,
-  DnsResolverDeps,
-  SafeFetchPort,
+import {
+  type CollectorSafeFetchFn,
+  type ConnectorAdapter,
+  type DnsResolverDeps,
+  resolveRunEventsChannel,
+  type SafeFetchPort,
 } from "@perca/core";
 import {
   type AppDb,
@@ -201,9 +202,9 @@ export interface WorkerRuntime {
   stop(options?: WorkerStopOptions): Promise<void>;
 }
 
-function resolveJobTimeoutMs(
+export function resolveJobTimeoutMs(
   queueName: WorkerQueueName,
-  jobExpireInSeconds: number | undefined,
+  jobExpireInSeconds: number | string | null | undefined,
   override: WorkerRuntimeOptions["handlerTimeoutMs"],
 ): number {
   if (
@@ -224,13 +225,15 @@ function resolveJobTimeoutMs(
     }
   }
   const specExpire = WORKER_QUEUE_SPECS[queueName].expireInSeconds;
+  const parsedJobExpire = Number(jobExpireInSeconds);
   const effectiveExpire =
-    typeof jobExpireInSeconds === "number" &&
-    Number.isFinite(jobExpireInSeconds) &&
-    jobExpireInSeconds > 0
-      ? jobExpireInSeconds
+    jobExpireInSeconds !== undefined &&
+    jobExpireInSeconds !== null &&
+    Number.isFinite(parsedJobExpire) &&
+    parsedJobExpire > 0
+      ? Math.min(parsedJobExpire, specExpire)
       : specExpire;
-  return Math.max(1_000, (effectiveExpire - 10) * 1_000);
+  return Math.max(1_000, Math.trunc((effectiveExpire - 10) * 1_000));
 }
 
 /**
@@ -252,6 +255,10 @@ export function createWorkerRuntime(
   const pgBossSchema = options.pgBossSchema
     ? assertPgIdentifier(options.pgBossSchema, "pg-boss schema")
     : undefined;
+
+  // Validate Postgres NOTIFY channel up front so invalid config fails fast
+  // before opening pools or writing any DB rows.
+  const notifyChannel = resolveRunEventsChannel(options.notifyChannel);
 
   const ownsPool = !options.pool;
   const pool =
@@ -309,7 +316,7 @@ export function createWorkerRuntime(
 
   const layer1Handler = createLayer1RunHandler({
     db,
-    notifyChannel: options.notifyChannel,
+    notifyChannel,
     safeFetch: options.safeFetch,
     fetchOptions: options.fetchOptions,
     dnsResolver: options.dnsResolver,
@@ -321,7 +328,7 @@ export function createWorkerRuntime(
   const tregPaidHandler = createTregPaidHandler({
     pool,
     boss,
-    notifyChannel: options.notifyChannel,
+    notifyChannel,
     transport: options.tregTransport,
     safeFetch: options.safeFetch,
     fetchOptions: options.fetchOptions,
@@ -355,7 +362,7 @@ export function createWorkerRuntime(
     db,
     pool,
     boss,
-    notifyChannel: options.notifyChannel,
+    notifyChannel,
     staleLayer1ThresholdMs: options.staleLayer1ThresholdMs,
     orphanPaidRunGraceMs: options.orphanPaidRunGraceMs,
     now: options.now,

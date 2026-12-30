@@ -1,5 +1,6 @@
 export * from "./collectors/index.js";
 export * from "./db/index.js";
+export * from "./mcp/index.js";
 export * from "./media/index.js";
 export * from "./migration/index.js";
 export * from "./net/index.js";

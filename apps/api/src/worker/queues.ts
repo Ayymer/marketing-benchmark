@@ -3,6 +3,7 @@ import { assertPgIdentifier } from "@perca/core/db";
 import type { MediaKind } from "@perca/core/media";
 import {
   DEFAULT_PAID_JOB_EXPIRE_SECONDS,
+  type PaidBossProducer,
   TREG_PAID_QUEUE_NAME,
   type TregPaidJobPayload,
 } from "@perca/core/paid";
@@ -215,7 +216,7 @@ export async function ensureWorkerQueues(
   }
 }
 
-export type BossSender = Pick<PgBoss, "send">;
+export type BossSender = Pick<PaidBossProducer, "send">;
 
 function buildDefaultSendOptions(
   spec: WorkerQueueSpec,

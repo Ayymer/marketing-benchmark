@@ -17,6 +17,7 @@ export type RunEventNotificationHandler = (event: RunEventNotification) => void;
 export interface RunEventsSubscriber {
   onNotification: RunEventNotificationHandler;
   onReconnect?: () => void;
+  onClose?: () => void;
 }
 
 export interface RunEventsHubOptions {
@@ -105,6 +106,7 @@ export function parseRunEventNotification(
 interface InternalSubscriber {
   onNotification: RunEventNotificationHandler;
   onReconnect?: () => void;
+  onClose?: () => void;
 }
 
 /**
@@ -197,21 +199,34 @@ export class RunEventsHub {
   }
 
   /**
-   * Subscribes to notifications (and optional reconnect hooks) for a single `runId`.
+   * Subscribes to notifications (and optional reconnect/close hooks) for a single `runId`.
    * Returns an idempotent unsubscribe function.
    */
   public subscribe(
     runId: string,
     handler: RunEventNotificationHandler | RunEventsSubscriber,
     onReconnect?: () => void,
+    onClose?: () => void,
   ): () => void {
     const entry: InternalSubscriber =
       typeof handler === "function"
-        ? { onNotification: handler, onReconnect }
+        ? { onNotification: handler, onReconnect, onClose }
         : {
             onNotification: handler.onNotification,
             onReconnect: handler.onReconnect ?? onReconnect,
+            onClose: handler.onClose ?? onClose,
           };
+
+    if (this.closed) {
+      if (entry.onClose) {
+        try {
+          entry.onClose();
+        } catch (err) {
+          this.reportError(err);
+        }
+      }
+      return () => {};
+    }
 
     let bucket = this.subscribers.get(runId);
     if (!bucket) {
@@ -234,8 +249,9 @@ export class RunEventsHub {
   }
 
   /**
-   * Idempotently closes the hub: cancels reconnect timers, clears all
-   * subscribers, unsubscribes `LISTEN`, and ends the dedicated `pg.Client`.
+   * Idempotently closes the hub: cancels reconnect timers, notifies and clears
+   * all subscribers so open SSE streams terminate cleanly, unsubscribes
+   * `LISTEN`, and ends the dedicated `pg.Client`.
    */
   public async close(): Promise<void> {
     if (this.closeInFlight) {
@@ -253,7 +269,22 @@ export class RunEventsHub {
       this.reconnectTimer = null;
     }
 
+    const closingSubscribers: InternalSubscriber[] = [];
+    for (const bucket of this.subscribers.values()) {
+      for (const subscriber of bucket) {
+        closingSubscribers.push(subscriber);
+      }
+    }
     this.subscribers.clear();
+
+    for (const subscriber of closingSubscribers) {
+      if (!subscriber.onClose) continue;
+      try {
+        subscriber.onClose();
+      } catch (err) {
+        this.reportError(err);
+      }
+    }
 
     this.closeInFlight = (async () => {
       const pendingConnect = this.connectInFlight;
@@ -264,9 +295,7 @@ export class RunEventsHub {
       const activeClient = this.client;
       this.client = null;
       if (activeClient) {
-        activeClient.removeAllListeners("notification");
-        activeClient.removeAllListeners("error");
-        activeClient.removeAllListeners("end");
+        this.detachClientListeners(activeClient);
         await activeClient
           .query(`UNLISTEN "${this.channel}"`)
           .catch(() => undefined);
@@ -275,6 +304,15 @@ export class RunEventsHub {
     })();
 
     return this.closeInFlight;
+  }
+
+  private detachClientListeners(client: pg.Client): void {
+    client.removeAllListeners("notification");
+    client.removeAllListeners("error");
+    client.removeAllListeners("end");
+    // Attach a no-op error listener so any late pg socket error emitted during
+    // UNLISTEN/end() teardown can never throw an uncaught EventEmitter exception.
+    client.on("error", () => {});
   }
 
   private async openDedicatedClient(): Promise<pg.Client> {
@@ -305,6 +343,7 @@ export class RunEventsHub {
         candidate = connected;
 
         if (this.closed) {
+          this.detachClientListeners(connected);
           await connected.end().catch(() => undefined);
           throw new Error("RunEventsHub is closed.");
         }
@@ -333,9 +372,7 @@ export class RunEventsHub {
         await connected.query(`LISTEN "${this.channel}"`);
 
         if (this.closed) {
-          connected.removeAllListeners("notification");
-          connected.removeAllListeners("error");
-          connected.removeAllListeners("end");
+          this.detachClientListeners(connected);
           await connected
             .query(`UNLISTEN "${this.channel}"`)
             .catch(() => undefined);
@@ -348,9 +385,7 @@ export class RunEventsHub {
         }
 
         if (clientLost || this.client !== connected) {
-          connected.removeAllListeners("notification");
-          connected.removeAllListeners("error");
-          connected.removeAllListeners("end");
+          this.detachClientListeners(connected);
           await connected
             .query(`UNLISTEN "${this.channel}"`)
             .catch(() => undefined);
@@ -378,9 +413,7 @@ export class RunEventsHub {
         }
       } catch (err) {
         if (candidate) {
-          candidate.removeAllListeners("notification");
-          candidate.removeAllListeners("error");
-          candidate.removeAllListeners("end");
+          this.detachClientListeners(candidate);
           if (this.client === candidate) {
             this.client = null;
           }
@@ -417,9 +450,7 @@ export class RunEventsHub {
     this.client = null;
     this.listening = false;
 
-    disconnectedClient.removeAllListeners("notification");
-    disconnectedClient.removeAllListeners("error");
-    disconnectedClient.removeAllListeners("end");
+    this.detachClientListeners(disconnectedClient);
     void disconnectedClient.end().catch(() => undefined);
 
     if (err !== undefined) {

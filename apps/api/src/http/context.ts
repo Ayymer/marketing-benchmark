@@ -21,6 +21,7 @@ import type {
   Layer1RunEnqueueInput,
   Layer1SyncOutcome,
 } from "../routes/runs.js";
+import type { RunEventsHub } from "../sse/hub.js";
 import { HttpError } from "./errors.js";
 
 export interface AppVariables {
@@ -97,6 +98,14 @@ export interface AppDependencies {
   boss?: PaidBossProducer;
   /** Optional explicit pg-boss schema name (validated via `assertPgIdentifier`). */
   pgBossSchema?: string;
+  /** Optional dedicated RunEventsHub for `GET /api/runs/:id/events` SSE streams. */
+  runEventsHub?: RunEventsHub;
+  /** Optional Postgres `LISTEN`/`NOTIFY` channel name for run events. */
+  runEventsChannel?: string;
+  /** Optional explicit list of allowed browser Origins for Streamable HTTP `/mcp`. */
+  mcpAllowedOrigins?: string[];
+  /** Optional maximum JSON request body size in bytes for `POST /mcp` (default `1 MiB`). */
+  mcpBodyLimitBytes?: number;
   /** Optional async Layer 1 run enqueue callback. */
   enqueueLayer1Run?: (
     input: Layer1RunEnqueueInput,
