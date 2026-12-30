@@ -22,6 +22,7 @@ import {
   redactSecretValue,
   sanitizeOutboundString,
 } from "../services/agent-sanitizer.js";
+import { notifyRunEvent } from "../services/projects-service.js";
 import { assertWorkspaceId } from "../services/workspace-scope.js";
 import type {
   BrandOverrides,
@@ -102,6 +103,8 @@ export interface ExecutePaidDeps extends PaidServiceBaseDeps {
   /** Re-verify runtime price against persisted approved cap before dispatch. Defaults to `true` (P0.3). */
   verifyRuntimePrice?: boolean;
   signal?: AbortSignal;
+  /** Optional Postgres `NOTIFY` channel for compact run-revision events. */
+  notifyChannel?: string;
   hooks?: PaidExecutionHooks;
 }
 
@@ -687,6 +690,7 @@ async function abortReservedAttemptPreDispatch(
         lockedRun,
         now,
         stepNote: `Aborted before paid dispatch (${reasonCode}; $0.00 charged)`,
+        notifyChannel: deps.notifyChannel,
       });
     }
 
@@ -1081,6 +1085,7 @@ export async function executePaidOperationAttempt(
           workspaceId: wsId,
           lockedRun,
           now,
+          notifyChannel: deps.notifyChannel,
         });
 
         await client.query("COMMIT");
@@ -1367,7 +1372,7 @@ export async function executePaidOperationAttempt(
       lockedRun.progressJson,
       {},
     );
-    await txDb
+    const [dispatchedRun] = await txDb
       .update(runs)
       .set({
         status: "running",
@@ -1380,7 +1385,20 @@ export async function executePaidOperationAttempt(
           currentStep: `Dispatching paid Treg request for ${verifiedContract.metaPageId}`,
         },
       })
-      .where(eq(runs.id, lockedRun.id));
+      .where(eq(runs.id, lockedRun.id))
+      .returning({ id: runs.id, revision: runs.revision, status: runs.status });
+
+    if (dispatchedRun) {
+      await notifyRunEvent(
+        txDb,
+        {
+          runId: dispatchedRun.id,
+          revision: dispatchedRun.revision,
+          status: dispatchedRun.status,
+        },
+        deps.notifyChannel,
+      );
+    }
 
     await dispatchClient.query("COMMIT");
     dispatchInTx = false;
@@ -1702,6 +1720,7 @@ export async function executePaidOperationAttempt(
           workspaceId: wsId,
           lockedRun,
           now: commitNow,
+          notifyChannel: deps.notifyChannel,
         });
       }
 
@@ -1867,6 +1886,7 @@ export async function executePaidOperationAttempt(
           workspaceId: wsId,
           lockedRun,
           now: commitNow,
+          notifyChannel: deps.notifyChannel,
         });
       }
 
@@ -2012,6 +2032,7 @@ export async function executePaidOperationAttempt(
           workspaceId: wsId,
           lockedRun,
           now: commitNow,
+          notifyChannel: deps.notifyChannel,
         });
       }
 
@@ -2156,6 +2177,7 @@ export async function executePaidOperationAttempt(
           workspaceId: wsId,
           lockedRun,
           now: commitNow,
+          notifyChannel: deps.notifyChannel,
         });
       }
 
@@ -2318,6 +2340,7 @@ export async function executePaidOperationAttempt(
         workspaceId: wsId,
         lockedRun,
         now: commitNow,
+        notifyChannel: deps.notifyChannel,
       });
     }
 
@@ -2646,6 +2669,7 @@ export async function executePaidRunJob(
               workspaceId: wsId,
               lockedRun,
               now,
+              notifyChannel: deps.notifyChannel,
             });
           }
 

@@ -3,6 +3,7 @@ import type { AppDbOrTx } from "../db/client.js";
 import { readJsonb } from "../db/jsonb.js";
 import { observations, runs } from "../db/schema/projects.js";
 import { paidOperationAttempts } from "../db/schema/vault-paid.js";
+import { notifyRunEvent } from "../services/projects-service.js";
 import { microToUsd, type RunCostStatus } from "./types.js";
 
 export interface RunAccountingSummary {
@@ -32,6 +33,7 @@ export async function recomputeAndFinalizeRunIfTerminal(
     fromReconciler?: boolean;
     stepNote?: string;
     extraProgressFields?: Record<string, unknown>;
+    notifyChannel?: string;
   },
 ): Promise<RunAccountingSummary> {
   const { workspaceId, lockedRun, now } = params;
@@ -86,7 +88,7 @@ export async function recomputeAndFinalizeRunIfTerminal(
         ? "running"
         : (lockedRun.status as "queued" | "running" | "completed" | "failed");
 
-    await txDb
+    const [updatedRun] = await txDb
       .update(runs)
       .set({
         status: nextRunStatus,
@@ -102,7 +104,20 @@ export async function recomputeAndFinalizeRunIfTerminal(
           ...(params.stepNote ? { currentStep: params.stepNote } : {}),
         },
       })
-      .where(eq(runs.id, lockedRun.id));
+      .where(eq(runs.id, lockedRun.id))
+      .returning({ id: runs.id, revision: runs.revision, status: runs.status });
+
+    if (updatedRun) {
+      await notifyRunEvent(
+        txDb,
+        {
+          runId: updatedRun.id,
+          revision: updatedRun.revision,
+          status: updatedRun.status,
+        },
+        params.notifyChannel,
+      );
+    }
 
     return {
       finalized: false,
@@ -181,7 +196,7 @@ export async function recomputeAndFinalizeRunIfTerminal(
         ? "Completed with uncertain billing status (owner reconciliation required)"
         : "Completed";
 
-  await txDb
+  const [updatedRun] = await txDb
     .update(runs)
     .set({
       status: finalRunStatus,
@@ -197,7 +212,20 @@ export async function recomputeAndFinalizeRunIfTerminal(
         currentStep: params.stepNote ?? defaultStep,
       },
     })
-    .where(eq(runs.id, lockedRun.id));
+    .where(eq(runs.id, lockedRun.id))
+    .returning({ id: runs.id, revision: runs.revision, status: runs.status });
+
+  if (updatedRun) {
+    await notifyRunEvent(
+      txDb,
+      {
+        runId: updatedRun.id,
+        revision: updatedRun.revision,
+        status: updatedRun.status,
+      },
+      params.notifyChannel,
+    );
+  }
 
   return {
     finalized: true,

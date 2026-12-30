@@ -3,6 +3,7 @@ import net from "node:net";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { AppDb, AppDbOrTx } from "../db/client.js";
 import { readJsonb } from "../db/jsonb.js";
+import type { QueryableClient } from "../db/pool.js";
 import {
   folders,
   observations,
@@ -1032,6 +1033,74 @@ export async function updateBrandOverrides(
 }
 
 /* =========================================================================
+ * Compact `pg_notify` Run Events (Rev 2.1 §6.3 — shared with M4b-1 SSE)
+ * ========================================================================= */
+
+export const DEFAULT_RUN_EVENTS_CHANNEL = "perca_run_events" as const;
+
+const RUN_EVENTS_CHANNEL_RE = /^[a-z_][a-z0-9_]{0,62}$/i;
+
+export interface RunEventNotificationPayload {
+  runId: string;
+  revision: number;
+  status: string;
+}
+
+export type RunEventNotifyExecutor = AppDbOrTx | QueryableClient;
+
+export function resolveRunEventsChannel(channel?: string): string {
+  const raw = (
+    channel ??
+    process.env.RUN_EVENTS_CHANNEL ??
+    DEFAULT_RUN_EVENTS_CHANNEL
+  ).trim();
+  if (!RUN_EVENTS_CHANNEL_RE.test(raw)) {
+    throw new Error(
+      `Invalid Postgres NOTIFY channel "${raw}": must match ${RUN_EVENTS_CHANNEL_RE.source}.`,
+    );
+  }
+  return raw;
+}
+
+function isQueryableClient(
+  executor: RunEventNotifyExecutor,
+): executor is QueryableClient {
+  return (
+    typeof (executor as QueryableClient).query === "function" &&
+    typeof (executor as { execute?: unknown }).execute !== "function"
+  );
+}
+
+/**
+ * Emits a compact (<8 KB) Postgres `pg_notify` run event inside the active
+ * transaction or connection whenever `runs.revision` advances.
+ */
+export async function notifyRunEvent(
+  executor: RunEventNotifyExecutor,
+  payload: RunEventNotificationPayload,
+  channel?: string,
+): Promise<void> {
+  const resolvedChannel = resolveRunEventsChannel(channel);
+  const revision = Number.isFinite(payload.revision)
+    ? Math.trunc(payload.revision)
+    : 0;
+  const runId = String(payload.runId);
+  const status = String(payload.status);
+
+  if (isQueryableClient(executor)) {
+    await executor.query(
+      "SELECT pg_notify($1, json_build_object('runId', $2::text, 'revision', $3::int, 'status', $4::text)::text)",
+      [resolvedChannel, runId, revision, status],
+    );
+    return;
+  }
+
+  await executor.execute(
+    sql`SELECT pg_notify(${resolvedChannel}, json_build_object('runId', ${runId}::text, 'revision', ${revision}::int, 'status', ${status}::text)::text)`,
+  );
+}
+
+/* =========================================================================
  * Runs & Retry-Safe Observations (Monotonic `runs.revision` Increment)
  * ========================================================================= */
 
@@ -1123,6 +1192,7 @@ export async function updateRunProgress(
     costStatus?: "free" | "confirmed" | "uncertain" | "not_charged";
     completedAt?: Date | string | null;
   },
+  options: { notifyChannel?: string } = {},
 ): Promise<RunSummary | null> {
   const wsId = assertWorkspaceId(workspaceId);
   const project = await getScopedProject(db, wsId, projectId);
@@ -1156,7 +1226,19 @@ export async function updateRunProgress(
     .where(and(eq(runs.id, runId), eq(runs.projectId, projectId)))
     .returning();
 
-  return updated ? hydrateRunRow(updated) : null;
+  if (!updated) return null;
+
+  await notifyRunEvent(
+    db,
+    {
+      runId: updated.id,
+      revision: updated.revision,
+      status: updated.status,
+    },
+    options.notifyChannel,
+  );
+
+  return hydrateRunRow(updated);
 }
 
 /**
@@ -1168,6 +1250,7 @@ export async function upsertObservation(
   workspaceId: string,
   projectId: string,
   input: UpsertObservationInput,
+  options: { notifyChannel?: string } = {},
 ): Promise<{ observation: ObservationRecord; runRevision: number } | null> {
   const wsId = assertWorkspaceId(workspaceId);
 
@@ -1245,9 +1328,19 @@ export async function upsertObservation(
         revision: sql`${runs.revision} + 1`,
       })
       .where(and(eq(runs.id, input.runId), eq(runs.projectId, projectId)))
-      .returning({ revision: runs.revision });
+      .returning({ revision: runs.revision, status: runs.status });
 
     if (!upserted || !bumpedRun) return null;
+
+    await notifyRunEvent(
+      tx,
+      {
+        runId: input.runId,
+        revision: bumpedRun.revision,
+        status: bumpedRun.status,
+      },
+      options.notifyChannel,
+    );
 
     return {
       observation: hydrateObservationRow(upserted),
@@ -1300,7 +1393,11 @@ export async function getRunDetail(
 export async function reconcileStaleRuns(
   db: AppDbOrTx,
   workspaceId: string,
-  options: { staleThresholdMs?: number; now?: Date } = {},
+  options: {
+    staleThresholdMs?: number;
+    now?: Date;
+    notifyChannel?: string;
+  } = {},
 ): Promise<number> {
   const wsId = assertWorkspaceId(workspaceId);
   const staleThresholdMs = options.staleThresholdMs ?? 15 * 60 * 1000;
@@ -1330,9 +1427,107 @@ export async function reconcileStaleRuns(
         )`,
       ),
     )
-    .returning({ id: runs.id });
+    .returning({
+      id: runs.id,
+      revision: runs.revision,
+      status: runs.status,
+    });
+
+  for (const row of updated) {
+    await notifyRunEvent(
+      db,
+      {
+        runId: row.id,
+        revision: row.revision,
+        status: row.status,
+      },
+      options.notifyChannel,
+    );
+  }
 
   return updated.length;
+}
+
+export interface ReconcileAllStaleRunsResult {
+  reconciledCount: number;
+  reconciledRunIds: string[];
+}
+
+/**
+ * Cross-workspace stale-run reconciler for the `runs.reconcile-stale` worker
+ * cron (`layer_scope = 'layer1'` only). Paid Layer 2 runs are reconciled by
+ * `@perca/core/paid` `reconcileStalePaidAttempts`.
+ */
+export async function reconcileAllStaleRuns(
+  db: AppDbOrTx,
+  options: {
+    staleThresholdMs?: number;
+    now?: Date;
+    notifyChannel?: string;
+    limit?: number;
+  } = {},
+): Promise<ReconcileAllStaleRunsResult> {
+  const staleThresholdMs = options.staleThresholdMs ?? 15 * 60 * 1000;
+  const now = options.now ?? new Date();
+  const cutoff = new Date(now.getTime() - staleThresholdMs);
+  const limit = options.limit;
+
+  const stalePredicates = and(
+    eq(runs.layerScope, "layer1"),
+    inArray(runs.status, ["queued", "running"]),
+    sql`COALESCE(${runs.updatedAt}, ${runs.startedAt}) < ${cutoff}`,
+  );
+
+  const whereClause =
+    typeof limit === "number" && Number.isInteger(limit) && limit > 0
+      ? and(
+          stalePredicates,
+          sql`${runs.id} IN (
+            SELECT ${runs.id}
+            FROM ${runs}
+            WHERE ${runs.layerScope} = 'layer1'
+              AND ${runs.status} IN ('queued', 'running')
+              AND COALESCE(${runs.updatedAt}, ${runs.startedAt}) < ${cutoff}
+            ORDER BY COALESCE(${runs.updatedAt}, ${runs.startedAt}) ASC, ${runs.id} ASC
+            LIMIT ${limit}
+            FOR UPDATE SKIP LOCKED
+          )`,
+        )
+      : stalePredicates;
+
+  const updated = await db
+    .update(runs)
+    .set({
+      status: "failed",
+      costStatus: "free",
+      actualCostUsd: 0,
+      completedAt: now,
+      updatedAt: now,
+      revision: sql`${runs.revision} + 1`,
+    })
+    .where(whereClause)
+    .returning({
+      id: runs.id,
+      revision: runs.revision,
+      status: runs.status,
+    });
+
+  for (const row of updated) {
+    await notifyRunEvent(
+      db,
+      {
+        runId: row.id,
+        revision: row.revision,
+        status: row.status,
+      },
+      options.notifyChannel,
+    );
+  }
+
+  return {
+    reconciledCount: updated.length,
+    reconciledRunIds: updated.map((r) => r.id),
+  };
 }
 
 /* =========================================================================

@@ -8,6 +8,7 @@ import {
   paidOperationAttempts,
   paidOperations,
 } from "../db/schema/vault-paid.js";
+import { notifyRunEvent } from "../services/projects-service.js";
 import { assertWorkspaceId } from "../services/workspace-scope.js";
 import { queryDbNow } from "./canonical.js";
 import { recomputeAndFinalizeRunIfTerminal } from "./run-accounting.js";
@@ -32,6 +33,8 @@ export interface ReconcilePaidOptions {
   now?: () => Date;
   /** When true, reconciles the attempt even if `lease_expires_at > now`. */
   force?: boolean;
+  /** Optional Postgres `NOTIFY` channel for compact run-revision events. */
+  notifyChannel?: string;
   /** Optional deterministic crash/lock-wait hooks for concurrency tests. */
   hooks?: PaidExecutionHooks;
 }
@@ -145,6 +148,7 @@ async function cancelReservedSiblingAttempt(
         fromReconciler: true,
         stepNote:
           "Reconciled sibling reserved attempt after shared pg-boss job cancellation ($0.00 charged)",
+        notifyChannel: options.notifyChannel,
       });
     }
 
@@ -379,6 +383,7 @@ export async function reconcilePaidAttempt(
           fromReconciler: true,
           stepNote:
             "Reconciled stale queued paid attempt before dispatch ($0.00 charged)",
+          notifyChannel: options.notifyChannel,
         });
         runUpdated = true;
       }
@@ -434,6 +439,7 @@ export async function reconcilePaidAttempt(
           fromReconciler: true,
           stepNote:
             "Reconciled interrupted dispatched paid attempt as uncertain (owner reconciliation required)",
+          notifyChannel: options.notifyChannel,
         });
         runUpdated = true;
       }
@@ -605,6 +611,7 @@ async function recoverOrphanedActivePaidRuns(
           fromReconciler: true,
           stepNote:
             "Recovered orphaned 0-attempt cached paid run past grace window",
+          notifyChannel: options.notifyChannel,
         });
         await client.query("COMMIT");
         inTx = false;
@@ -622,6 +629,7 @@ async function recoverOrphanedActivePaidRuns(
         fromReconciler: false,
         stepNote:
           "Recovered orphaned active paid run whose attempts were already terminal",
+        notifyChannel: options.notifyChannel,
       });
       await client.query("COMMIT");
       inTx = false;
@@ -745,7 +753,7 @@ export async function resolveUncertainPaidAttempt(
   pool: pg.Pool,
   workspaceId: string,
   input: ResolveUncertainPaidAttemptInput,
-  options: { now?: () => Date } = {},
+  options: { now?: () => Date; notifyChannel?: string } = {},
 ): Promise<ResolveUncertainPaidAttemptResult> {
   const wsId = assertWorkspaceId(workspaceId);
 
@@ -1016,7 +1024,7 @@ export async function resolveUncertainPaidAttempt(
         ? existingProgress.reconciliationAudit
         : [];
 
-      await txDb
+      const [updatedRun] = await txDb
         .update(runs)
         .set({
           costStatus: nextRunCostStatus,
@@ -1038,7 +1046,24 @@ export async function resolveUncertainPaidAttempt(
             ],
           },
         })
-        .where(eq(runs.id, lockedRun.id));
+        .where(eq(runs.id, lockedRun.id))
+        .returning({
+          id: runs.id,
+          revision: runs.revision,
+          status: runs.status,
+        });
+
+      if (updatedRun) {
+        await notifyRunEvent(
+          txDb,
+          {
+            runId: updatedRun.id,
+            revision: updatedRun.revision,
+            status: updatedRun.status,
+          },
+          options.notifyChannel,
+        );
+      }
       runUpdated = true;
     }
 
