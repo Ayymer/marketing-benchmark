@@ -359,3 +359,71 @@ export const manualCaptures = sqliteTable(
     index("idx_manual_captures_brand_section").on(table.brandId, table.section),
   ]
 );
+
+/* =========================================================================
+ * B2 Curated Libraries Tables (External Comms & Security / Incidents)
+ * ========================================================================= */
+
+export const externalCommsItems = sqliteTable(
+  "external_comms_items",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => projectBrands.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    category: text("category").notNull().default("other"), // press | comparison_site | sponsored | partnership | social | other
+    summary: text("summary").notNull().default(""),
+    sourceUrl: text("source_url"),
+    publishedAt: text("published_at"),
+    sentiment: text("sentiment").notNull().default("neutral"), // positive | neutral | negative
+    status: text("status").notNull().default("draft"), // draft | published | archived
+    humanLocked: integer("human_locked", { mode: "boolean" })
+      .notNull()
+      .default(false),
+    citationsJson: text("citations_json").notNull().default("[]"),
+    createdBy: text("created_by").notNull().default("human"), // human | agent
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("idx_external_comms_project_id").on(table.projectId),
+    index("idx_external_comms_brand_id").on(table.brandId),
+    index("idx_external_comms_brand_status").on(table.brandId, table.status),
+  ]
+);
+
+export const securityIncidentsItems = sqliteTable(
+  "security_incidents_items",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => projectBrands.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    category: text("category").notNull().default("other"), // outage | regulator_sanction | data_breach | crisis_press | complaint_spike | trust_posture | other
+    severity: text("severity").notNull().default("medium"), // low | medium | high | critical
+    summary: text("summary").notNull().default(""),
+    sourceUrl: text("source_url"),
+    occurredAt: text("occurred_at"),
+    status: text("status").notNull().default("draft"), // draft | published | archived
+    humanLocked: integer("human_locked", { mode: "boolean" })
+      .notNull()
+      .default(false),
+    citationsJson: text("citations_json").notNull().default("[]"),
+    createdBy: text("created_by").notNull().default("human"), // human | agent
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("idx_security_incidents_project_id").on(table.projectId),
+    index("idx_security_incidents_brand_id").on(table.brandId),
+    index("idx_security_incidents_brand_status").on(table.brandId, table.status),
+  ]
+);

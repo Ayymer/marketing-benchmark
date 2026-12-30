@@ -158,6 +158,7 @@ function hydrateSearchSnippet(
   const engine = SEARCH_ENGINES.includes(row.engine as SearchEngineType)
     ? (row.engine as SearchEngineType)
     : "Other";
+  const safeUrl = sanitizeHttpUrl(row.url) || "";
   return {
     id: row.id,
     projectId: row.projectId,
@@ -167,7 +168,7 @@ function hydrateSearchSnippet(
     locale: row.locale,
     capturedDate: row.capturedDate,
     publisher: row.publisher,
-    url: row.url,
+    url: safeUrl,
     snippet: row.snippet,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -837,9 +838,45 @@ function hydrateDraftRow(
   };
 }
 
+function buildAllowedEvidenceUrlsByRef(
+  bundle: BrandEvidenceBundle
+): Map<string, Set<string>> {
+  const map = new Map<string, Set<string>>();
+  const addUrl = (ref: string, rawUrl: string | null | undefined) => {
+    if (!rawUrl) return;
+    const set = map.get(ref) || new Set<string>();
+    const trimmed = rawUrl.trim();
+    if (trimmed.startsWith("/api/captures/")) {
+      set.add(trimmed);
+    } else {
+      const safe = sanitizeHttpUrl(trimmed);
+      if (safe) set.add(safe);
+    }
+    map.set(ref, set);
+  };
+
+  for (const entry of bundle.evidenceIndex) {
+    addUrl(entry.ref, entry.url);
+  }
+  if (bundle.evidence.homepageMessaging) {
+    const hpRef = `homepage:${bundle.evidence.homepageMessaging.observationId}`;
+    addUrl(hpRef, bundle.evidence.homepageMessaging.sourceUrl);
+    addUrl(hpRef, bundle.evidence.homepageMessaging.finalUrl);
+  }
+  if (bundle.evidence.activeAds) {
+    for (const ad of bundle.evidence.activeAds.creatives) {
+      const adRef = ad.adArchiveId ? `ad:${ad.adArchiveId}` : `ad:${ad.key}`;
+      addUrl(adRef, ad.snapshotUrl);
+      addUrl(adRef, ad.landingUrl);
+    }
+  }
+  return map;
+}
+
 function validateEvidenceCitationUrl(
   rawUrl: string,
-  evidenceEntry: EvidenceIndexEntry
+  evidenceEntry: EvidenceIndexEntry,
+  allowedUrls?: Set<string>
 ): string {
   const trimmed = String(rawUrl || "").trim();
   // Allow internal capture file URL ONLY when citing a manual capture ref
@@ -855,6 +892,13 @@ function validateEvidenceCitationUrl(
     throw new BrandingValidationError(
       "INVALID_URL",
       `Citation URL for "${evidenceEntry.ref}" must be a valid http:// or https:// web address.`,
+      400
+    );
+  }
+  if (allowedUrls && allowedUrls.size > 0 && !allowedUrls.has(safe)) {
+    throw new BrandingValidationError(
+      "INVALID_EVIDENCE_REF",
+      `Citation URL "${safe}" does not match the referenced evidence "${evidenceEntry.ref}".`,
       400
     );
   }
@@ -875,6 +919,7 @@ export async function createBrandingDraftProposal(
   const evidenceByRef = new Map<string, EvidenceIndexEntry>(
     bundle.evidenceIndex.map((entry) => [entry.ref, entry])
   );
+  const allowedUrlsByRef = buildAllowedEvidenceUrlsByRef(bundle);
 
   // 1. Normalize proposed profile fields
   const proposedProfileFields: Partial<Record<BrandProfileField, string>> = {};
@@ -938,12 +983,25 @@ export async function createBrandingDraftProposal(
           400
         );
       }
-      const safeUrl = validateEvidenceCitationUrl(item.sourceUrl, evidenceEntry);
+      const safeUrl = validateEvidenceCitationUrl(
+        item.sourceUrl,
+        evidenceEntry,
+        allowedUrlsByRef.get(ref)
+      );
+      const trimmedSourceLabel =
+        item.sourceLabel !== undefined ? String(item.sourceLabel).trim() : "";
+      if (item.sourceLabel !== undefined && !trimmedSourceLabel) {
+        throw new BrandingValidationError(
+          "INVALID_INPUT",
+          `Proposed Reason to Believe #${i + 1} has an empty or whitespace-only sourceLabel.`,
+          400
+        );
+      }
       validatedReasons.push({
         id: `draft-rtb-${i + 1}`,
         claim: claim.slice(0, 260),
         sourceLabel:
-          String(item.sourceLabel || evidenceEntry.label).trim().slice(0, 100) ||
+          (trimmedSourceLabel || evidenceEntry.label).slice(0, 100) ||
           evidenceEntry.label,
         sourceUrl: safeUrl,
         capturedAt:
@@ -977,7 +1035,20 @@ export async function createBrandingDraftProposal(
           400
         );
       }
-      const safeUrl = validateEvidenceCitationUrl(item.sourceUrl, evidenceEntry);
+      const safeUrl = validateEvidenceCitationUrl(
+        item.sourceUrl,
+        evidenceEntry,
+        allowedUrlsByRef.get(ref)
+      );
+      const trimmedShowcaseLabel =
+        item.sourceLabel !== undefined ? String(item.sourceLabel).trim() : "";
+      if (item.sourceLabel !== undefined && !trimmedShowcaseLabel) {
+        throw new BrandingValidationError(
+          "INVALID_INPUT",
+          `Proposed showcase item #${i + 1} has an empty or whitespace-only sourceLabel.`,
+          400
+        );
+      }
       const rawImg = typeof item.imageUrl === "string" ? item.imageUrl.trim() : "";
       const safeImg =
         rawImg && rawImg.startsWith("/api/captures/")
@@ -998,8 +1069,7 @@ export async function createBrandingDraftProposal(
         visualCue: String(item.visualCue || "").trim().slice(0, 260),
         takeaway: takeaway.slice(0, 320),
         inferred: item.inferred !== false,
-        sourceLabel:
-          String(item.sourceLabel || evidenceEntry.label).trim().slice(0, 100),
+        sourceLabel: (trimmedShowcaseLabel || evidenceEntry.label).slice(0, 100),
         sourceUrl: safeUrl,
         capturedAt:
           String(item.capturedAt || evidenceEntry.capturedAt).trim().slice(0, 64),
@@ -1057,11 +1127,23 @@ export async function createBrandingDraftProposal(
         400
       );
     }
-    const safeUrl = validateEvidenceCitationUrl(rawCit.url, evidenceEntry);
+    const safeUrl = validateEvidenceCitationUrl(
+      rawCit.url,
+      evidenceEntry,
+      allowedUrlsByRef.get(ref)
+    );
+    const trimmedLabel = String(rawCit.label ?? "").trim();
+    if (!trimmedLabel) {
+      throw new BrandingValidationError(
+        "INVALID_INPUT",
+        `Citation for "${field}" must have a non-empty label.`,
+        400
+      );
+    }
     validatedCitations.push({
       field: field as BrandingDraftCitationField,
       evidenceRef: ref,
-      label: String(rawCit.label || evidenceEntry.label).trim().slice(0, 120),
+      label: trimmedLabel.slice(0, 120),
       url: safeUrl,
       ...(typeof rawCit.quote === "string" && rawCit.quote.trim()
         ? { quote: rawCit.quote.trim().slice(0, 280) }
