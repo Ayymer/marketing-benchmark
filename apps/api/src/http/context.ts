@@ -10,6 +10,7 @@ import type {
   TregPaidTransport,
   TregPriceFetcher,
 } from "@perca/core/paid";
+import type { SessionContextResponse } from "@perca/core/shared";
 import type { StorageProvider } from "@perca/core/storage";
 import type { VaultKeyProviderOptions } from "@perca/core/vault";
 import type { Context, Hono } from "hono";
@@ -28,6 +29,11 @@ export interface AppVariables {
   db: AppDb;
   auth: AuthInstance;
   principal: AuthPrincipal | undefined;
+  /**
+   * Single-snapshot session bootstrap context resolved by `createAuthMiddleware`
+   * on `GET /api/session`, avoiding a second DB read in the route handler.
+   */
+  sessionContext?: SessionContextResponse;
 }
 
 export interface AppEnv {

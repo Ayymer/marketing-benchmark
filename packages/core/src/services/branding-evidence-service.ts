@@ -11,9 +11,7 @@ import {
 import { RevisionConflictError } from "../ports/index.js";
 import {
   analyzeFreePromoTheme,
-  type DeduplicatedAdCreative,
   deduplicateSampleAds,
-  type FreePromoThemeReport,
   filterMeaningfulHeadings,
   type ReasonToBelieveItem,
   SEARCH_ENGINES,
@@ -26,6 +24,17 @@ import type {
   PaidAdsValue,
 } from "../shared/types.js";
 import { sanitizeHttpUrl } from "../shared/url-sanitize.js";
+import type {
+  BrandEvidenceBundle,
+  BrandingDraftCitation,
+  BrandingDraftCitationField,
+  BrandingDraftInput,
+  BrandingDraftProposedPayload,
+  BrandingDraftRecord,
+  EvidenceIndexEntry,
+  SearchSnippetInput,
+  SearchSnippetRecord,
+} from "../shared/workspace-dto.js";
 import { sanitizeAgentOutput } from "./agent-sanitizer.js";
 import {
   BRAND_PROFILE_FIELDS,
@@ -48,32 +57,19 @@ import {
   lockScopedBrandForUpdate,
 } from "./workspace-scope.js";
 
-export { SEARCH_ENGINES, type SearchEngineType };
-
-export interface SearchSnippetRecord {
-  id: string;
-  projectId: string;
-  brandId: string;
-  engine: SearchEngineType;
-  query: string;
-  locale: string;
-  capturedDate: string;
-  publisher: string;
-  url: string;
-  snippet: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface SearchSnippetInput {
-  engine: SearchEngineType;
-  query: string;
-  locale?: string;
-  capturedDate?: string;
-  publisher?: string;
-  url: string;
-  snippet: string;
-}
+export {
+  type BrandEvidenceBundle,
+  type BrandingDraftCitation,
+  type BrandingDraftCitationField,
+  type BrandingDraftInput,
+  type BrandingDraftProposedPayload,
+  type BrandingDraftRecord,
+  type EvidenceIndexEntry,
+  SEARCH_ENGINES,
+  type SearchEngineType,
+  type SearchSnippetInput,
+  type SearchSnippetRecord,
+};
 
 export class BrandingValidationError extends Error {
   public readonly code:
@@ -393,89 +389,6 @@ export async function deleteBrandSearchSnippet(
  * Brand-Scoped Agent Evidence Bundle Export (ZERO Vault Secrets)
  * ========================================================================= */
 
-export interface EvidenceIndexEntry {
-  ref: string;
-  kind: "homepage" | "ad" | "offer" | "capture" | "search_snippet";
-  label: string;
-  url: string | null;
-  capturedAt: string;
-}
-
-export interface BrandEvidenceBundle {
-  schemaVersion: "1.0.0";
-  exportedAt: string;
-  snapshotFingerprint: string;
-  brand: {
-    id: string;
-    projectId: string;
-    name: string;
-    domain: string;
-    country: string;
-    effectiveStartUrl: string;
-  };
-  currentProfile: BrandProfileRecord;
-  evidenceTimestamps: {
-    homepageCapturedAt: string | null;
-    adsCapturedAt: string | null;
-    latestOfferUpdatedAt: string | null;
-    latestCaptureCreatedAt: string | null;
-    latestSearchSnippetUpdatedAt: string | null;
-    profileUpdatedAt: string | null;
-  };
-  evidence: {
-    homepageMessaging: {
-      observationId: string;
-      status: string;
-      fetchedAt: string;
-      sourceUrl: string | null;
-      finalUrl: string | null;
-      title: string | null;
-      metaDescription: string | null;
-      h1Claims: string[];
-      filteredH2Claims: string[];
-      promoSnippets: string[];
-      contentHash: string | null;
-    } | null;
-    activeAds: {
-      observationId: string;
-      status: string;
-      fetchedAt: string;
-      activeAdCount: number | null;
-      rawAdsReturned: number;
-      uniqueCreativeCount: number;
-      truncated: boolean;
-      creatives: DeduplicatedAdCreative[];
-    } | null;
-    offers: Array<{
-      id: string;
-      title: string;
-      category: string;
-      priceSummary: string;
-      conditions: string;
-      welcomeBonus: string;
-      targetInsight: string;
-      sourceUrl: string | null;
-      status: string;
-      updatedAt: string;
-    }>;
-    manualCaptures: Array<{
-      id: string;
-      section: string;
-      slotKey: string;
-      title: string;
-      notes: string;
-      fileName: string;
-      mimeType: string;
-      sizeBytes: number;
-      createdAt: string;
-      fileUrl: string;
-    }>;
-    searchSnippets: SearchSnippetRecord[];
-    promoThemePilot: FreePromoThemeReport;
-  };
-  evidenceIndex: EvidenceIndexEntry[];
-}
-
 export async function buildBrandEvidenceBundle(
   db: AppDbOrTx,
   workspaceId: string,
@@ -764,71 +677,6 @@ export async function buildBrandEvidenceBundle(
 /* =========================================================================
  * Cited Branding Draft Proposals & Atomic Human Acceptance/Rejection Gate
  * ========================================================================= */
-
-export type BrandingDraftCitationField =
-  BrandProfileField | "reasonsToBelieve" | "showcaseItems";
-
-export interface BrandingDraftCitation {
-  field: BrandingDraftCitationField;
-  evidenceRef: string;
-  label: string;
-  url: string;
-  quote?: string;
-  capturedAt?: string;
-  inferred?: boolean;
-}
-
-export interface BrandingDraftProposedPayload {
-  profileFields?: Partial<Record<BrandProfileField, string>>;
-  reasonsToBelieve?: ReasonToBelieveItem[];
-  showcaseItems?: VisualShowcaseItem[];
-}
-
-export interface BrandingDraftInput {
-  baseSnapshotFingerprint: string;
-  sourceAgent?: string;
-  notes?: string;
-  proposedProfile?: Partial<Record<BrandProfileField, string>>;
-  proposedReasonsToBelieve?: Array<{
-    claim: string;
-    sourceLabel: string;
-    sourceUrl: string;
-    evidenceRef: string;
-    capturedAt?: string;
-    inferred?: boolean;
-  }>;
-  proposedShowcaseItems?: Array<{
-    kind: "homepage_hero" | "ad_creative" | "brand_visual";
-    title: string;
-    imageUrl?: string | null;
-    signaturePhrase: string;
-    visualCue: string;
-    takeaway: string;
-    sourceLabel: string;
-    sourceUrl: string;
-    evidenceRef: string;
-    capturedAt?: string;
-    inferred?: boolean;
-  }>;
-  citations: BrandingDraftCitation[];
-}
-
-export interface BrandingDraftRecord {
-  id: string;
-  projectId: string;
-  brandId: string;
-  status: "pending" | "accepted" | "rejected";
-  sourceAgent: string;
-  baseSnapshotFingerprint: string;
-  proposed: BrandingDraftProposedPayload;
-  citations: BrandingDraftCitation[];
-  notes: string;
-  revision: number;
-  createdAt: string;
-  reviewedAt: string | null;
-  isStale?: boolean;
-  conflictingLockedFields?: BrandProfileField[];
-}
 
 function hydrateDraftRow(
   row: typeof brandingDrafts.$inferSelect,

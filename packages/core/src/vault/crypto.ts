@@ -1,9 +1,9 @@
 import crypto from "node:crypto";
+import type { VaultKeyVersion } from "../shared/workspace-dto.js";
 
 export const VAULT_KEY_VERSION_LEGACY = 0 as const;
 export const VAULT_KEY_VERSION_V1 = 1 as const;
-export type VaultKeyVersion =
-  typeof VAULT_KEY_VERSION_LEGACY | typeof VAULT_KEY_VERSION_V1;
+export type { VaultKeyVersion };
 
 export interface EncryptedBlob {
   ciphertextB64: string;

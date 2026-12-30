@@ -1,22 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type {
+  PresetBrandDefinition,
+  PresetDefinition,
+} from "../shared/workspace-dto.js";
 
-export interface BundledPresetBrand {
-  domain: string;
-  name: string;
-  aliases?: string[];
-  entryUrl?: string;
-  hintedOfferPaths?: string[];
-}
-
-export interface BundledPresetDefinition {
-  id: string;
-  label: string;
-  description: string;
-  country: string;
-  brands: BundledPresetBrand[];
-}
+export type BundledPresetBrand = PresetBrandDefinition;
+export type BundledPresetDefinition = PresetDefinition;
 
 /**
  * Absolute path to `@perca/core`'s bundled presets directory, resolved via

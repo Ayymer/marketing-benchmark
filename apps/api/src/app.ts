@@ -42,6 +42,7 @@ import type {
   Layer1RunEnqueueInput,
   Layer1SyncOutcome,
 } from "./routes/runs.js";
+import { createSessionRouter } from "./routes/session.js";
 import { RunEventsHub, resolveRunEventsChannel } from "./sse/hub.js";
 import { createRunEventsRouter } from "./sse/run-events.js";
 import { enqueueLayer1RunJob, enqueueMediaCacheJob } from "./worker/queues.js";
@@ -293,10 +294,11 @@ export function createApp(deps: AppDependencies = {}) {
       return { status: result.status };
     });
 
-  // Mount owner settings, SSE run events, Streamable HTTP MCP, Group A (33 legacy + reconcile),
-  // and Group B (66 legacy + agent library) via chained `.route(...)` so `AppType` preserves
-  // full typed Hono RPC inference.
+  // Mount session context, owner settings, SSE run events, Streamable HTTP MCP,
+  // Group A (33 legacy + reconcile), and Group B (66 legacy + agent library) via
+  // chained `.route(...)` so `AppType` preserves full typed Hono RPC inference.
   const wiredApp = withAcceptInvite
+    .route("/api/session", createSessionRouter())
     .route("/api/settings/api-keys", createApiKeysRouter())
     .route("/api/settings/invites", createInvitesSettingsRouter(appBaseUrl))
     .route(

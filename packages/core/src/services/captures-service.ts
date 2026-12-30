@@ -5,11 +5,30 @@ import type { AppDbOrTx } from "../db/client.js";
 import { manualCaptures, projectBrands, projects } from "../db/schema/index.js";
 import type { StorageProvider, StorageReadResult } from "../ports/index.js";
 import {
+  type CaptureSection,
+  FLOW_CATEGORIES,
+  type FlowCategory,
+  type ManualCaptureRecord,
+  type ProjectFlowsResult,
+  type UxFlowSequence,
+  type UxFlowStep,
+} from "../shared/workspace-dto.js";
+import {
   assertWorkspaceId,
   formatIso,
   getScopedBrand,
   getScopedProject,
 } from "./workspace-scope.js";
+
+export {
+  type CaptureSection,
+  FLOW_CATEGORIES,
+  type FlowCategory,
+  type ManualCaptureRecord,
+  type ProjectFlowsResult,
+  type UxFlowSequence,
+  type UxFlowStep,
+};
 
 export const MAX_CAPTURE_BYTES = 20 * 1024 * 1024; // 20 MB
 
@@ -25,43 +44,6 @@ export const ALLOWED_CAPTURE_MIME_BY_EXT: Record<string, readonly string[]> = {
   md: ["text/markdown", "text/x-markdown", "text/plain"],
 };
 
-export type CaptureSection =
-  "product_ux" | "offers_pricing" | "branding" | "campaigns" | "custom";
-
-export const FLOW_CATEGORIES = [
-  "onboarding",
-  "card",
-  "savings",
-  "app_home",
-  "kyc",
-  "support",
-  "other",
-] as const;
-
-export type FlowCategory = (typeof FLOW_CATEGORIES)[number];
-
-export interface ManualCaptureRecord {
-  id: string;
-  projectId: string;
-  brandId: string;
-  section: string;
-  slotKey: string;
-  title: string;
-  notes: string;
-  fileName: string;
-  storedRelPath: string;
-  contentSha256: string | null;
-  mimeType: string;
-  sizeBytes: number;
-  createdAt: string;
-  fileUrl: string;
-  flowId: string | null;
-  flowName: string | null;
-  flowCategory: FlowCategory | null;
-  stepOrder: number | null;
-  stepCaption: string | null;
-}
-
 export interface FlowMetadataInput {
   flowId?: string | null;
   flowName?: string | null;
@@ -75,46 +57,6 @@ export interface UpdateManualCaptureInput extends FlowMetadataInput {
   notes?: string;
   section?: string;
   slotKey?: string;
-}
-
-export interface UxFlowStep {
-  captureId: string;
-  stepOrder: number | null;
-  stepCaption: string | null;
-  title: string;
-  notes: string;
-  section: string;
-  slotKey: string;
-  fileName: string;
-  mimeType: string;
-  sizeBytes: number;
-  fileUrl: string;
-  createdAt: string;
-}
-
-export interface UxFlowSequence {
-  flowId: string;
-  flowName: string;
-  flowCategory: FlowCategory;
-  projectId: string;
-  brandId: string;
-  brandName: string;
-  brandDomain: string;
-  brandPosition: number;
-  stepCount: number;
-  updatedAt: string;
-  steps: UxFlowStep[];
-}
-
-export interface ProjectFlowsResult {
-  projectId: string;
-  filters: {
-    brandId: string | null;
-    flowCategory: FlowCategory | null;
-  };
-  totalFlows: number;
-  totalSteps: number;
-  flows: UxFlowSequence[];
 }
 
 export class CaptureSecurityError extends Error {

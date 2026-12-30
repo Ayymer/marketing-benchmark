@@ -12,58 +12,26 @@ import {
 import type { HomepageMessagingValue, PaidAdsValue } from "../shared/types.js";
 import { sanitizeHttpUrl } from "../shared/url-sanitize.js";
 import {
+  BRAND_PROFILE_FIELDS,
+  type BrandDraftSource,
+  type BrandProfileField,
+  type BrandProfileRecord,
+  type DraftFromCaptureResult,
+} from "../shared/workspace-dto.js";
+import {
   assertWorkspaceId,
   formatIso,
   getScopedBrand,
   lockScopedBrandForUpdate,
 } from "./workspace-scope.js";
 
-export type BrandProfileField =
-  | "targetAudience"
-  | "valueProposition"
-  | "toneOfVoice"
-  | "visualGuidelines"
-  | "editorialNotes";
-
-export const BRAND_PROFILE_FIELDS: BrandProfileField[] = [
-  "targetAudience",
-  "valueProposition",
-  "toneOfVoice",
-  "visualGuidelines",
-  "editorialNotes",
-];
-
-export interface BrandDraftSource {
-  field: BrandProfileField;
-  label: string;
-  url: string;
-  capturedAt: string;
-  evidenceRef?: string;
-  inferred?: boolean;
-}
-
-export interface BrandProfileRecord {
-  brandId: string;
-  targetAudience: string;
-  valueProposition: string;
-  toneOfVoice: string;
-  visualGuidelines: string;
-  editorialNotes: string;
-  lockedFields: BrandProfileField[];
-  draftSources: BrandDraftSource[];
-  reasonsToBelieve: ReasonToBelieveItem[];
-  showcaseItems: VisualShowcaseItem[];
-  revision: number;
-  updatedAt: string | null;
-}
-
-export interface DraftFromCaptureResult {
-  profile: BrandProfileRecord;
-  updatedFields: BrandProfileField[];
-  skippedLockedFields: BrandProfileField[];
-  sourcesUsed: BrandDraftSource[];
-  hadCaptures: boolean;
-}
+export {
+  BRAND_PROFILE_FIELDS,
+  type BrandDraftSource,
+  type BrandProfileField,
+  type BrandProfileRecord,
+  type DraftFromCaptureResult,
+};
 
 export function sanitizeBrandProfileLockedFields(
   raw: unknown,

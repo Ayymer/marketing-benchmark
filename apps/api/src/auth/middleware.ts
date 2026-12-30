@@ -1,5 +1,6 @@
 import type { AppDb } from "@perca/core/db";
-import { workspaceMembers } from "@perca/core/db/schema";
+import { workspaceMembers, workspaces } from "@perca/core/db/schema";
+import type { SessionWorkspaceMembership } from "@perca/core/shared";
 import { and, asc, eq } from "drizzle-orm";
 import type { Context, MiddlewareHandler } from "hono";
 import type { AppEnv } from "../http/context.js";
@@ -204,6 +205,34 @@ function isUnauthenticatedBypassPath(pathname: string): boolean {
   );
 }
 
+/**
+ * Only `GET /api/session` is permitted to bootstrap a multi-workspace human
+ * user without an explicit `X-Workspace-Id` header so the UI can present a
+ * workspace selector. All other `/api/*` endpoints continue to fail closed
+ * with `400 WORKSPACE_SELECTION_REQUIRED`.
+ */
+function isSessionBootstrapRequest(
+  method: string,
+  pathname: string,
+  rawUrl: string,
+): boolean {
+  if (method.toUpperCase() !== "GET") {
+    return false;
+  }
+  if (pathname !== "/api/session") {
+    return false;
+  }
+  try {
+    const rawPathname = new URL(rawUrl).pathname;
+    if (rawPathname !== "/api/session") {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  return true;
+}
+
 export interface CreateAuthMiddlewareOptions {
   getDb: () => AppDb;
   getAuth: () => AuthInstance;
@@ -364,39 +393,101 @@ export function createAuthMiddleware(
       );
     }
 
-    const activeMemberships = await db
-      .select({
-        workspaceId: workspaceMembers.workspaceId,
-        role: workspaceMembers.role,
-        status: workspaceMembers.status,
-      })
-      .from(workspaceMembers)
-      .where(
-        and(
-          eq(workspaceMembers.userId, sessionResult.user.id),
-          eq(workspaceMembers.status, "active"),
-        ),
-      )
-      .orderBy(asc(workspaceMembers.createdAt));
+    const isSessionBootstrap = isSessionBootstrapRequest(
+      c.req.method,
+      pathname,
+      c.req.url,
+    );
+
+    const activeMemberships: Array<{
+      workspaceId: string;
+      workspaceName?: string;
+      role: string;
+      status: string;
+    }> = isSessionBootstrap
+      ? await db
+          .select({
+            workspaceId: workspaceMembers.workspaceId,
+            workspaceName: workspaces.name,
+            role: workspaceMembers.role,
+            status: workspaceMembers.status,
+          })
+          .from(workspaceMembers)
+          .innerJoin(
+            workspaces,
+            eq(workspaces.id, workspaceMembers.workspaceId),
+          )
+          .where(
+            and(
+              eq(workspaceMembers.userId, sessionResult.user.id),
+              eq(workspaceMembers.status, "active"),
+            ),
+          )
+          .orderBy(
+            asc(workspaceMembers.createdAt),
+            asc(workspaceMembers.workspaceId),
+          )
+      : await db
+          .select({
+            workspaceId: workspaceMembers.workspaceId,
+            role: workspaceMembers.role,
+            status: workspaceMembers.status,
+          })
+          .from(workspaceMembers)
+          .where(
+            and(
+              eq(workspaceMembers.userId, sessionResult.user.id),
+              eq(workspaceMembers.status, "active"),
+            ),
+          )
+          .orderBy(
+            asc(workspaceMembers.createdAt),
+            asc(workspaceMembers.workspaceId),
+          );
+
+    const validActiveMemberships = activeMemberships.filter(
+      (
+        m,
+      ): m is {
+        workspaceId: string;
+        workspaceName?: string;
+        role: WorkspaceRole;
+        status: string;
+      } => m.role === "owner" || m.role === "editor" || m.role === "viewer",
+    );
 
     let selectedMembership:
-      | { workspaceId: string; role: string; status: string }
+      | {
+          workspaceId: string;
+          workspaceName?: string;
+          role: WorkspaceRole;
+          status: string;
+        }
       | undefined;
+    let requiresWorkspaceSelection = false;
 
     if (requestedWorkspaceId !== null) {
-      selectedMembership = activeMemberships.find(
+      selectedMembership = validActiveMemberships.find(
         (m) => m.workspaceId === requestedWorkspaceId,
       );
       if (!selectedMembership) {
+        const rawMatch = activeMemberships.find(
+          (m) => m.workspaceId === requestedWorkspaceId,
+        );
         applySetCookiesToContext(c, sessionSetCookies);
+        if (rawMatch) {
+          throw new HttpError(
+            403,
+            "FORBIDDEN",
+            "Workspace membership role is invalid.",
+          );
+        }
         throw new HttpError(
           403,
           "WORKSPACE_FORBIDDEN",
           "You do not have active membership in the requested workspace.",
         );
       }
-    } else if (activeMemberships.length === 1) {
-      selectedMembership = activeMemberships[0];
     } else if (activeMemberships.length === 0) {
       applySetCookiesToContext(c, sessionSetCookies);
       throw new HttpError(
@@ -404,6 +495,18 @@ export function createAuthMiddleware(
         "NO_ACTIVE_WORKSPACE",
         "No active workspace membership found for this account.",
       );
+    } else if (validActiveMemberships.length === 0) {
+      applySetCookiesToContext(c, sessionSetCookies);
+      throw new HttpError(
+        403,
+        "FORBIDDEN",
+        "Workspace membership role is invalid.",
+      );
+    } else if (validActiveMemberships.length === 1) {
+      selectedMembership = validActiveMemberships[0];
+    } else if (isSessionBootstrap) {
+      selectedMembership = validActiveMemberships[0];
+      requiresWorkspaceSelection = true;
     } else {
       applySetCookiesToContext(c, sessionSetCookies);
       throw new HttpError(
@@ -413,12 +516,7 @@ export function createAuthMiddleware(
       );
     }
 
-    if (
-      !selectedMembership ||
-      (selectedMembership.role !== "owner" &&
-        selectedMembership.role !== "editor" &&
-        selectedMembership.role !== "viewer")
-    ) {
+    if (!selectedMembership) {
       applySetCookiesToContext(c, sessionSetCookies);
       throw new HttpError(
         403,
@@ -434,12 +532,31 @@ export function createAuthMiddleware(
       email: sessionResult.user.email,
       name: sessionResult.user.name,
       workspaceId: selectedMembership.workspaceId,
-      role: selectedMembership.role as WorkspaceRole,
+      role: selectedMembership.role,
       scopes: [],
       sessionId: sessionResult.session.id,
     };
 
     c.set("principal", principal);
+    if (isSessionBootstrap) {
+      const memberships: SessionWorkspaceMembership[] =
+        validActiveMemberships.map((m) => ({
+          workspaceId: m.workspaceId,
+          workspaceName: m.workspaceName ?? m.workspaceId,
+          role: m.role,
+        }));
+      c.set("sessionContext", {
+        user: {
+          id: principal.userId,
+          email: principal.email,
+          name: principal.name,
+        },
+        activeWorkspaceId: selectedMembership.workspaceId,
+        role: selectedMembership.role,
+        memberships,
+        requiresWorkspaceSelection,
+      });
+    }
     await next();
 
     // Propagate refreshed Set-Cookie headers onto the final response (covers c.json, raw Response, and streams).
