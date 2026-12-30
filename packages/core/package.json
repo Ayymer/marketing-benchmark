@@ -44,6 +44,10 @@
       "types": "./dist/paid/index.d.ts",
       "import": "./dist/paid/index.js"
     },
+    "./collectors": {
+      "types": "./dist/collectors/index.d.ts",
+      "import": "./dist/collectors/index.js"
+    },
     "./migration": {
       "types": "./dist/migration/index.d.ts",
       "import": "./dist/migration/index.js"
@@ -60,6 +64,7 @@
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1199.0",
     "better-sqlite3": "^11.9.1",
+    "cheerio": "^1.0.0",
     "drizzle-orm": "^0.43.1",
     "pg": "^8.14.1",
     "pg-boss": "10.4.2",

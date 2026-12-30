@@ -170,6 +170,9 @@ importers:
       better-sqlite3:
         specifier: ^11.9.1
         version: 11.10.0
+      cheerio:
+        specifier: ^1.0.0
+        version: 1.2.0
       drizzle-orm:
         specifier: ^0.43.1
         version: 0.43.1(@types/better-sqlite3@7.6.13)(@types/pg@8.23.1)(better-sqlite3@11.10.0)(gel@2.2.1)(kysely@0.29.10)(pg@8.23.1)
