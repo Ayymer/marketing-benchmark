@@ -985,9 +985,22 @@ describe("Slice B2: Curated Libraries, Unified Agent Hub & Portable Local MCP Se
           });
         } else if (
           req.method === "GET" &&
-          url.pathname === `/api/projects/${project.id}/brands/${brand.id}/external-comms`
+          (url.pathname ===
+            `/api/agent/projects/${project.id}/brands/${brand.id}/libraries/external_comms` ||
+            url.pathname ===
+              `/api/projects/${project.id}/brands/${brand.id}/external-comms`)
         ) {
           webRes = await externalCommsRoute.GET(webReq, {
+            params: Promise.resolve({ id: project.id, brandId: brand.id }),
+          });
+        } else if (
+          req.method === "GET" &&
+          (url.pathname ===
+            `/api/agent/projects/${project.id}/brands/${brand.id}/libraries/security_incidents` ||
+            url.pathname ===
+              `/api/projects/${project.id}/brands/${brand.id}/security-incidents`)
+        ) {
+          webRes = await securityIncidentsRoute.GET(webReq, {
             params: Promise.resolve({ id: project.id, brandId: brand.id }),
           });
         } else {
