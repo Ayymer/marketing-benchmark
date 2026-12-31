@@ -9,6 +9,7 @@ import {
   type MediaCacheRuntimeDeps,
 } from "@perca/core/media";
 import type { HealthResponse } from "@perca/core/shared";
+import { sql } from "drizzle-orm";
 import { Hono } from "hono";
 import type pg from "pg";
 import {
@@ -29,6 +30,8 @@ import type {
   ResolvedAppDependencies,
 } from "./http/context.js";
 import { HttpError, handleAppError, jsonError } from "./http/errors.js";
+import { createSecurityHeadersMiddleware } from "./http/security-headers.js";
+import { createStaticSpaHandler } from "./http/static-spa.js";
 import { createMcpRouter } from "./mcp/streamable-http.js";
 import { createApiKeysRouter } from "./routes/api-keys.js";
 import { createGroupARouter } from "./routes/group-a.js";
@@ -45,7 +48,11 @@ import type {
 import { createSessionRouter } from "./routes/session.js";
 import { RunEventsHub, resolveRunEventsChannel } from "./sse/hub.js";
 import { createRunEventsRouter } from "./sse/run-events.js";
-import { enqueueLayer1RunJob, enqueueMediaCacheJob } from "./worker/queues.js";
+import {
+  enqueueLayer1RunJob,
+  enqueueMediaCacheJob,
+  sanitizeWorkerErrorMessage,
+} from "./worker/queues.js";
 
 function resolveAppBaseUrl(deps?: AppDependencies): string {
   return (
@@ -73,10 +80,26 @@ export function createApp(deps: AppDependencies = {}) {
   const allowPublicSignup = parseAllowPublicSignup(deps.allowPublicSignup);
   const cookiePrefix = deps.cookiePrefix ?? DEFAULT_COOKIE_PREFIX;
   const appBaseUrl = resolveAppBaseUrl(deps);
-  const resolvedRunEventsChannel =
+  const normalizedRunEventsChannel =
     deps.runEventsChannel !== undefined
       ? resolveRunEventsChannel(deps.runEventsChannel)
-      : (deps.runEventsHub?.channel ?? resolveRunEventsChannel());
+      : undefined;
+  if (
+    normalizedRunEventsChannel !== undefined &&
+    deps.runEventsHub !== undefined &&
+    deps.runEventsHub.channel !== normalizedRunEventsChannel
+  ) {
+    throw new Error(
+      `Mismatched runEventsChannel: deps.runEventsChannel ("${normalizedRunEventsChannel}") does not match deps.runEventsHub.channel ("${deps.runEventsHub.channel}").`,
+    );
+  }
+  const resolvedRunEventsChannel =
+    normalizedRunEventsChannel ??
+    deps.runEventsHub?.channel ??
+    resolveRunEventsChannel();
+  const staticSpaHandler = deps.staticDir
+    ? createStaticSpaHandler(deps.staticDir)
+    : undefined;
 
   let poolInstance: pg.Pool | undefined = deps.pool;
   let dbInstance: AppDb | undefined = deps.db;
@@ -118,6 +141,11 @@ export function createApp(deps: AppDependencies = {}) {
       connectionString,
       max: 10,
       application_name: "perca_api",
+    });
+    poolInstance.on("error", (err) => {
+      console.error(
+        `[perca-api] Postgres pool idle client error: ${sanitizeWorkerErrorMessage(err)}`,
+      );
     });
     dbInstance = createAppDb(poolInstance);
     return dbInstance;
@@ -212,8 +240,17 @@ export function createApp(deps: AppDependencies = {}) {
 
   const baseApp = new Hono<AppEnv>();
 
+  baseApp.use("*", createSecurityHeadersMiddleware());
   baseApp.onError(handleAppError);
-  baseApp.notFound((c) => jsonError(c, 404, "NOT_FOUND", "Route not found."));
+  baseApp.notFound((c) => {
+    if (staticSpaHandler) {
+      const spaResponse = staticSpaHandler(c);
+      if (spaResponse) {
+        return spaResponse;
+      }
+    }
+    return jsonError(c, 404, "NOT_FOUND", "Route not found.");
+  });
 
   // Unauthenticated health checks
   const withHealth = baseApp
@@ -223,6 +260,34 @@ export function createApp(deps: AppDependencies = {}) {
         service: "perca-api",
       };
       return c.json(body, 200);
+    })
+    .get("/health/ready", async (c) => {
+      c.header("Cache-Control", "no-store");
+      try {
+        if (poolInstance) {
+          await poolInstance.query("SELECT 1");
+        } else {
+          await getDb().execute(sql`SELECT 1`);
+        }
+        return c.json(
+          {
+            ok: true,
+            service: "perca-api" as const,
+            db: "ready" as const,
+          },
+          200,
+        );
+      } catch {
+        return c.json(
+          {
+            ok: false,
+            service: "perca-api" as const,
+            db: "unavailable" as const,
+            error: "Database readiness probe failed.",
+          },
+          503,
+        );
+      }
     })
     .get("/api/health", (c) => {
       const body: HealthResponse = {

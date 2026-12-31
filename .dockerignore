@@ -1,0 +1,41 @@
+# Dependencies & VCS
+node_modules
+**/node_modules
+.git
+.gitignore
+
+# Local databases, media, keys, and environment secrets
+data
+data/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.key
+*.pem
+.env
+.env.*
+
+# Legacy Next.js artifacts & build/test outputs
+.next
+.next/
+apps/*/dist
+packages/*/dist
+coverage
+coverage/
+test-results
+test-results/
+playwright-report
+playwright-report/
+spike
+spike/
+tests
+tests/
+src
+src/
+mcp
+mcp/
+docs
+docs/
+*.log
+.DS_Store

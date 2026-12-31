@@ -36,6 +36,8 @@ export {
   retainCachedMediaAsset,
   selectPreferredVideoStream,
   updateWorkspaceMediaSettings,
+  type VideoMediaWorkerDelegate,
+  type VideoMediaWorkerDelegateInput,
   type VideoProbeFn,
   type VideoScaleTo720pFn,
 } from "./media-cache-service.js";

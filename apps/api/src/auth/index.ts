@@ -233,6 +233,11 @@ export function resolveAuthSecret(
     process.env.BETTER_AUTH_SECRET ??
     ""
   ).trim();
+  if (/change_me/i.test(candidate)) {
+    throw new Error(
+      "BETTER_AUTH_SECRET contains a placeholder value ('CHANGE_ME'); generate a unique secret with `openssl rand -hex 32`.",
+    );
+  }
   if (candidate.length >= 32) {
     return candidate;
   }

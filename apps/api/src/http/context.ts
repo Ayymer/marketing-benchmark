@@ -112,6 +112,8 @@ export interface AppDependencies {
   mcpAllowedOrigins?: string[];
   /** Optional maximum JSON request body size in bytes for `POST /mcp` (default `1 MiB`). */
   mcpBodyLimitBytes?: number;
+  /** Optional directory containing the built `@perca/web` SPA (`index.html` + `/assets/*`). */
+  staticDir?: string;
   /** Optional async Layer 1 run enqueue callback. */
   enqueueLayer1Run?: (
     input: Layer1RunEnqueueInput,

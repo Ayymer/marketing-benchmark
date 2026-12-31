@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { pathToFileURL } from "node:url";
 import { type AppDb, createAppDb, createPgPool } from "@perca/core/db";
 import {
   authAccount,
@@ -12,6 +11,8 @@ import { hashPassword, verifyPassword } from "better-auth/crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { canUseLocalDevFallbacks } from "../auth/index.js";
 import { normalizeEmail } from "../auth/invites.js";
+import { resolveDatabaseUrl } from "../runtime/database-url.js";
+import { isDirectExecution } from "../runtime/entrypoint.js";
 
 /**
  * Aligned with `@perca/core`'s SQLite-to-Postgres migration CLI default workspace ID (`"default"`).
@@ -140,6 +141,11 @@ export async function seedOwner(
   }
   if (password.length < 8 || password.length > 128) {
     throw new Error("Owner password must be between 8 and 128 characters.");
+  }
+  if (/change_me/i.test(password)) {
+    throw new Error(
+      "Refusing to seed owner with a placeholder password containing 'CHANGE_ME'. Generate a unique secret password first.",
+    );
   }
 
   const passwordHash = await hashPassword(password);
@@ -403,9 +409,7 @@ export async function seedOwner(
 }
 
 async function runCli(): Promise<void> {
-  const databaseUrl =
-    process.env.DATABASE_URL?.trim() ||
-    "postgres://perca:perca_dev_password@127.0.0.1:5432/perca_dev";
+  const databaseUrl = resolveDatabaseUrl();
 
   const pool = createPgPool({
     connectionString: databaseUrl,
@@ -433,11 +437,7 @@ async function runCli(): Promise<void> {
   }
 }
 
-const isDirectExecution =
-  typeof process.argv[1] === "string" &&
-  import.meta.url === pathToFileURL(process.argv[1]).href;
-
-if (isDirectExecution) {
+if (isDirectExecution(import.meta.url)) {
   runCli().catch((error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
     console.error(`[seed-owner] failed: ${message}`);
