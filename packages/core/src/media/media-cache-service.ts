@@ -70,6 +70,21 @@ export type VideoScaleTo720pFn = (
   options?: { maxOutputBytes?: number; signal?: AbortSignal },
 ) => Promise<boolean> | boolean;
 
+export interface VideoMediaWorkerDelegateInput {
+  workspaceId: string;
+  sourceUrl: string;
+  mediaKind: "video";
+  declaredWidth: number | null;
+  declaredHeight: number | null;
+  declaredDurationSec: number | null;
+  throwOnError?: boolean;
+  signal?: AbortSignal;
+}
+
+export type VideoMediaWorkerDelegate = (
+  input: VideoMediaWorkerDelegateInput,
+) => Promise<CacheRemoteMediaResult>;
+
 export interface MediaCacheRuntimeDeps {
   storage: StorageProvider;
   /** Optional custom `SafeFetchPort`; defaults to unified DNS-pinned `safeFetch`. */
@@ -87,6 +102,18 @@ export interface MediaCacheRuntimeDeps {
   ffmpegRunner?: FfmpegRunner;
   probeVideo?: VideoProbeFn;
   scaleVideoTo720p?: VideoScaleTo720pFn;
+  /**
+   * Optional worker delegate for `mediaKind === "video"` caching/transcoding.
+   * Used by the 512 MiB HTTP API container to offload all `ffprobe`/`ffmpeg`
+   * work onto the dedicated worker (`media.cache` queue) while preserving the
+   * synchronous HTTP response contract (P0.4).
+   */
+  cacheVideoViaWorker?: VideoMediaWorkerDelegate;
+  /**
+   * When true, refuses to download or invoke `ffprobe`/`ffmpeg` in-process for
+   * `mediaKind === "video"` if `cacheVideoViaWorker` is absent.
+   */
+  disallowInProcessVideo?: boolean;
   signal?: AbortSignal;
   /**
    * Optional test-only hooks invoked strictly at phase boundaries to test
@@ -747,6 +774,63 @@ export async function cacheRemoteMediaAsset(
         deduplicated: true,
         reusedByUrl: true,
       };
+    }
+  }
+
+  // 1b. Offload all video downloads & ffprobe/ffmpeg transcoding to the worker
+  // process whenever configured (keeps the 512 MiB HTTP API container strictly
+  // free of ffmpeg/ffprobe while preserving the synchronous response contract).
+  if (params.mediaKind === "video") {
+    if (deps.cacheVideoViaWorker) {
+      try {
+        return await deps.cacheVideoViaWorker({
+          workspaceId: wsId,
+          sourceUrl: safeUrl,
+          mediaKind: "video",
+          declaredWidth: params.declaredWidth ?? null,
+          declaredHeight: params.declaredHeight ?? null,
+          declaredDurationSec: params.declaredDurationSec ?? null,
+          throwOnError: params.throwOnError,
+          signal: deps.signal,
+        });
+      } catch (err) {
+        if (err instanceof MediaCacheError && err.code === "ABORTED") {
+          throw err;
+        }
+        if (params.throwOnError) {
+          throw err;
+        }
+        return {
+          asset: {
+            id: crypto.randomUUID(),
+            workspaceId: wsId,
+            contentSha256: "",
+            sourceUrl: safeUrl,
+            localRelPath: "",
+            mimeType: "application/octet-stream",
+            mediaKind: "video",
+            width: params.declaredWidth ?? null,
+            height: params.declaredHeight ?? null,
+            durationSec: params.declaredDurationSec ?? null,
+            sizeBytes: 0,
+            resolutionCap: null,
+            status: "failed",
+            refCount: 0,
+            createdAt: new Date().toISOString(),
+            localUrl: "",
+          },
+          deduplicated: false,
+          reusedByUrl: false,
+        };
+      }
+    }
+
+    if (deps.disallowInProcessVideo) {
+      throw new MediaCacheError(
+        "VIDEO_WORKER_REQUIRED",
+        "Video caching and transcoding must run in the dedicated worker process.",
+        503,
+      );
     }
   }
 

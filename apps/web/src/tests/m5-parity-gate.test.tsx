@@ -3939,5 +3939,574 @@ describe("M5b-4 — Full TanStack Router Tree, Lazy BenchmarkWorkspace, Project 
       });
       app.unmount();
     });
+
+    it("M6a (M5b-4): concurrent handleDeleteFolder invalidation does NOT cancel handleDeleteProject redirect off deleted project", async () => {
+      const folder1: FolderSummary = {
+        id: "folder_1",
+        workspaceId: "ws_alpha",
+        name: "Banking Benchmarks",
+        position: 0,
+        createdAt: "2026-04-01T10:00:00.000Z",
+      };
+      const proj1InFolder: ProjectSummary = {
+        ...SAMPLE_PROJECT_SUMMARY,
+        id: "proj_1",
+        folderId: "folder_1",
+      };
+      const proj2Remaining: ProjectSummary = {
+        ...SAMPLE_PROJECT_SUMMARY,
+        id: "proj_2",
+        folderId: null,
+        name: "Project Beta",
+      };
+      const proj2Detail: ProjectDetailResponse = {
+        ...SAMPLE_PROJECT_DETAIL,
+        project: {
+          ...SAMPLE_PROJECT_DETAIL.project,
+          id: "proj_2",
+          name: "Project Beta",
+        },
+      };
+
+      let listGetCount = 0;
+      let folderDeleted = false;
+      let projectDeleted = false;
+      let resolveHeldDeleteList!: (res: Response) => void;
+      const heldDeleteList = new Promise<Response>((res) => {
+        resolveHeldDeleteList = res;
+      });
+
+      const { mockFetch } = createMockApiFetch({
+        onRequest: (url, init) => {
+          const method = (init?.method ?? "GET").toUpperCase();
+          if (url.endsWith("/api/folders") && method === "GET") {
+            return jsonResponse({ folders: folderDeleted ? [] : [folder1] });
+          }
+          if (url.endsWith("/api/folders/folder_1") && method === "DELETE") {
+            folderDeleted = true;
+            return jsonResponse({ deleted: true });
+          }
+          if (url.endsWith("/api/projects") && method === "GET") {
+            listGetCount += 1;
+            if (listGetCount === 1) {
+              return jsonResponse({
+                projects: [proj1InFolder, proj2Remaining],
+              });
+            }
+            if (listGetCount === 2) {
+              // Post-delete GET started by handleDeleteProject — held while folder delete fires!
+              return heldDeleteList;
+            }
+            // Refetch triggered by handleDeleteFolder's invalidateProjectList
+            return jsonResponse({
+              projects: projectDeleted
+                ? [proj2Remaining]
+                : [proj1InFolder, proj2Remaining],
+            });
+          }
+          if (url.includes("/api/projects/proj_1") && method === "DELETE") {
+            projectDeleted = true;
+            return jsonResponse({ deleted: true, id: "proj_1" });
+          }
+          if (url.includes("/api/projects/proj_2") && method === "GET") {
+            return jsonResponse(proj2Detail);
+          }
+          return undefined;
+        },
+      });
+
+      const app = renderAppAt("/projects/proj_1/overview", {
+        session: makeSession(),
+        mockFetch,
+      });
+
+      expect(
+        await screen.findByRole("button", {
+          name: /Delete FR Retail Banking Benchmark/i,
+        }),
+      ).toBeInTheDocument();
+
+      // 1) Delete active proj_1 -> holds post-delete list GET #2
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /Delete FR Retail Banking Benchmark/i,
+        }),
+      );
+      await waitFor(() => expect(listGetCount).toBe(2));
+
+      // 2) Concurrently delete folder_1 -> calls invalidateProjectList, bumping listRefreshGenRef
+      //    and cancelling GET #2 while triggering GET #3!
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /Delete folder Banking Benchmarks/i,
+        }),
+      );
+
+      // 3) Release superseded GET #2 so all pending promises settle cleanly
+      resolveHeldDeleteList(jsonResponse({ projects: [proj2Remaining] }));
+
+      // 4) User MUST still be redirected away from deleted /projects/proj_1/overview to /projects/proj_2/overview!
+      await waitFor(() => {
+        expect(app.router.state.location.pathname).toBe(
+          "/projects/proj_2/overview",
+        );
+      });
+      app.unmount();
+    });
+
+    it("M6a (M5b-4): concurrent handleAssignProjectFolder invalidation does NOT cancel handleDeleteProject redirect off deleted project", async () => {
+      const folder1: FolderSummary = {
+        id: "folder_1",
+        workspaceId: "ws_alpha",
+        name: "Banking Benchmarks",
+        position: 0,
+        createdAt: "2026-04-01T10:00:00.000Z",
+      };
+      const proj2Remaining: ProjectSummary = {
+        ...SAMPLE_PROJECT_SUMMARY,
+        id: "proj_2",
+        folderId: null,
+        name: "Project Beta",
+      };
+      const proj2Assigned: ProjectSummary = {
+        ...proj2Remaining,
+        folderId: "folder_1",
+      };
+      const proj2Detail: ProjectDetailResponse = {
+        ...SAMPLE_PROJECT_DETAIL,
+        project: {
+          ...SAMPLE_PROJECT_DETAIL.project,
+          id: "proj_2",
+          folderId: "folder_1",
+          name: "Project Beta",
+        },
+      };
+
+      let listGetCount = 0;
+      let resolveHeldDeleteList!: (res: Response) => void;
+      const heldDeleteList = new Promise<Response>((res) => {
+        resolveHeldDeleteList = res;
+      });
+
+      const { mockFetch } = createMockApiFetch({
+        onRequest: (url, init) => {
+          const method = (init?.method ?? "GET").toUpperCase();
+          if (url.endsWith("/api/folders") && method === "GET") {
+            return jsonResponse({ folders: [folder1] });
+          }
+          if (url.endsWith("/api/projects") && method === "GET") {
+            listGetCount += 1;
+            if (listGetCount === 1) {
+              return jsonResponse({
+                projects: [SAMPLE_PROJECT_SUMMARY, proj2Remaining],
+              });
+            }
+            if (listGetCount === 2) {
+              return heldDeleteList;
+            }
+            return jsonResponse({ projects: [proj2Assigned] });
+          }
+          if (url.includes("/api/projects/proj_1") && method === "DELETE") {
+            return jsonResponse({ deleted: true, id: "proj_1" });
+          }
+          if (url.includes("/api/projects/proj_2") && method === "PATCH") {
+            return jsonResponse({ project: proj2Assigned });
+          }
+          if (url.includes("/api/projects/proj_2") && method === "GET") {
+            return jsonResponse(proj2Detail);
+          }
+          return undefined;
+        },
+      });
+
+      const app = renderAppAt("/projects/proj_1/overview", {
+        session: makeSession(),
+        mockFetch,
+      });
+
+      expect(
+        await screen.findByRole("button", {
+          name: /Delete FR Retail Banking Benchmark/i,
+        }),
+      ).toBeInTheDocument();
+
+      // 1) Delete active proj_1 -> holds post-delete list GET #2
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /Delete FR Retail Banking Benchmark/i,
+        }),
+      );
+      await waitFor(() => expect(listGetCount).toBe(2));
+
+      // 2) Concurrently move Project Beta into folder_1 -> calls invalidateProjectList
+      const moveSelect = screen.getByLabelText(/Move Project Beta to folder/i);
+      fireEvent.change(moveSelect, { target: { value: "folder_1" } });
+
+      resolveHeldDeleteList(jsonResponse({ projects: [proj2Remaining] }));
+
+      // 3) User MUST still be redirected off deleted proj_1 onto proj_2 (and keep folder assignment!)
+      await waitFor(() => {
+        expect(app.router.state.location.pathname).toBe(
+          "/projects/proj_2/overview",
+        );
+      });
+      const cachedList = app.queryClient.getQueryData<{
+        projects: ProjectSummary[];
+      }>(["ws", "ws_alpha", "projects", "list"]);
+      expect(cachedList?.projects[0]?.folderId).toBe("folder_1");
+      app.unmount();
+    });
+
+    it("M6a (M5b-4): folder mutation completing after workspace switch does NOT invalidate previous workspace caches", async () => {
+      const folder1: FolderSummary = {
+        id: "folder_1",
+        workspaceId: "ws_alpha",
+        name: "Alpha Folder",
+        position: 0,
+        createdAt: "2026-04-01T10:00:00.000Z",
+      };
+      let resolveDeleteFolder!: (res: Response) => void;
+      const pendingDeleteFolder = new Promise<Response>((res) => {
+        resolveDeleteFolder = res;
+      });
+      let alphaFolderGetsAfterSwitch = 0;
+      let switchedToBeta = false;
+
+      const { mockFetch } = createMockApiFetch({
+        onRequest: (url, init) => {
+          const method = (init?.method ?? "GET").toUpperCase();
+          const headers = new Headers(init?.headers);
+          const wsId = headers.get(WORKSPACE_ID_HEADER);
+          if (url.endsWith("/api/session") && method === "GET") {
+            return jsonResponse(
+              makeSession({ activeWorkspaceId: wsId ?? "ws_alpha" }),
+            );
+          }
+          if (url.endsWith("/api/folders") && method === "GET") {
+            if (switchedToBeta && wsId === "ws_alpha") {
+              alphaFolderGetsAfterSwitch += 1;
+            }
+            return jsonResponse({
+              folders: wsId === "ws_alpha" ? [folder1] : [],
+            });
+          }
+          if (url.endsWith("/api/folders/folder_1") && method === "DELETE") {
+            return pendingDeleteFolder;
+          }
+          if (url.endsWith("/api/projects") && method === "GET") {
+            return jsonResponse({
+              projects: wsId === "ws_alpha" ? [SAMPLE_PROJECT_SUMMARY] : [],
+            });
+          }
+          return undefined;
+        },
+      });
+
+      const app = renderAppAt("/projects/proj_1/overview", {
+        session: makeSession(),
+        mockFetch,
+      });
+
+      const deleteFolderBtn = await screen.findByRole("button", {
+        name: /Delete folder Alpha Folder/i,
+      });
+
+      // Start DELETE /api/folders/folder_1 (held pending)
+      fireEvent.click(deleteFolderBtn);
+
+      // Switch workspace to ws_beta before the DELETE resolves
+      const wsSelect = screen.getByLabelText(/active workspace/i);
+      switchedToBeta = true;
+      fireEvent.change(wsSelect, { target: { value: "ws_beta" } });
+      await waitFor(() => {
+        expect(app.router.state.location.pathname).toBe("/");
+      });
+
+      // Now resolve the stale DELETE from ws_alpha
+      resolveDeleteFolder(jsonResponse({ deleted: true }));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(alphaFolderGetsAfterSwitch).toBe(0);
+      app.unmount();
+    });
+
+    it("M6a (P0.5): concurrent handleDeleteFolder before rerender uses shared queryFn (not stale delete closure) and redirects to authoritative fresh list", async () => {
+      const folder1: FolderSummary = {
+        id: "folder_1",
+        workspaceId: "ws_alpha",
+        name: "Banking Benchmarks",
+        position: 0,
+        createdAt: "2026-04-01T10:00:00.000Z",
+      };
+      const proj2StaleCached: ProjectSummary = {
+        ...SAMPLE_PROJECT_SUMMARY,
+        id: "proj_2",
+        name: "Project Beta (Stale Cache)",
+      };
+      const proj3Authoritative: ProjectSummary = {
+        ...SAMPLE_PROJECT_SUMMARY,
+        id: "proj_3",
+        name: "Project Gamma (Authoritative Server)",
+      };
+      const proj3Detail: ProjectDetailResponse = {
+        ...SAMPLE_PROJECT_DETAIL,
+        project: {
+          ...SAMPLE_PROJECT_DETAIL.project,
+          id: "proj_3",
+          name: "Project Gamma (Authoritative Server)",
+        },
+      };
+
+      let listGetCount = 0;
+      let folderDeleted = false;
+      let resolveHeldDeleteList!: (res: Response) => void;
+      const heldDeleteList = new Promise<Response>((res) => {
+        resolveHeldDeleteList = res;
+      });
+
+      const { mockFetch } = createMockApiFetch({
+        onRequest: (url, init) => {
+          const method = (init?.method ?? "GET").toUpperCase();
+          if (url.endsWith("/api/folders") && method === "GET") {
+            return jsonResponse({ folders: folderDeleted ? [] : [folder1] });
+          }
+          if (url.endsWith("/api/folders/folder_1") && method === "DELETE") {
+            folderDeleted = true;
+            return jsonResponse({ deleted: true });
+          }
+          if (url.endsWith("/api/projects") && method === "GET") {
+            listGetCount += 1;
+            if (listGetCount === 1) {
+              // Pre-delete cache ONLY knows [proj_1, proj_2]
+              return jsonResponse({
+                projects: [SAMPLE_PROJECT_SUMMARY, proj2StaleCached],
+              });
+            }
+            if (listGetCount === 2) {
+              // Post-delete GET from handleDeleteProject — held while folder delete fires
+              return heldDeleteList;
+            }
+            // Authoritative refetch from handleDeleteFolder's invalidateProjectList:
+            // proj_2 was deleted elsewhere; proj_3 is the real authoritative project!
+            return jsonResponse({ projects: [proj3Authoritative] });
+          }
+          if (url.includes("/api/projects/proj_1") && method === "DELETE") {
+            return jsonResponse({ deleted: true, id: "proj_1" });
+          }
+          if (url.includes("/api/projects/proj_3") && method === "GET") {
+            return jsonResponse(proj3Detail);
+          }
+          return undefined;
+        },
+      });
+
+      const app = renderAppAt("/projects/proj_1/overview", {
+        session: makeSession(),
+        mockFetch,
+      });
+
+      expect(
+        await screen.findByRole("button", {
+          name: /Delete FR Retail Banking Benchmark/i,
+        }),
+      ).toBeInTheDocument();
+
+      // 1) Delete active proj_1 -> runs fetchQuery (GET #2 held)
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /Delete FR Retail Banking Benchmark/i,
+        }),
+      );
+      await waitFor(() => expect(listGetCount).toBe(2));
+
+      // 2) Immediately delete folder_1 BEFORE any rerender reapplies observer queryFn ->
+      //    invalidateProjectList MUST refetch with a fresh generation-independent queryFn
+      //    and populate cache with [proj_3] instead of failing against a stale delete closure!
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /Delete folder Banking Benchmarks/i,
+        }),
+      );
+
+      // Release superseded GET #2
+      resolveHeldDeleteList(jsonResponse({ projects: [proj2StaleCached] }));
+
+      // 3) MUST redirect to authoritative /projects/proj_3/overview (NOT stale /projects/proj_2/overview)!
+      await waitFor(() => {
+        expect(app.router.state.location.pathname).toBe(
+          "/projects/proj_3/overview",
+        );
+      });
+      expect(listGetCount).toBeGreaterThanOrEqual(3);
+      app.unmount();
+    });
+
+    it("M6a (Round 2 P0.3 + Round 4 P0.4): chained failed superseding folder refreshes (cancelling GET #4, failing GET #5, holding GET #6) still await retry GET #6 before redirecting", async () => {
+      const folder1: FolderSummary = {
+        id: "folder_1",
+        workspaceId: "ws_alpha",
+        name: "Banking Benchmarks",
+        position: 0,
+        createdAt: "2026-04-01T10:00:00.000Z",
+      };
+      const folder2: FolderSummary = {
+        id: "folder_2",
+        workspaceId: "ws_alpha",
+        name: "Insurance Benchmarks",
+        position: 1,
+        createdAt: "2026-04-02T10:00:00.000Z",
+      };
+      const proj2StaleCached: ProjectSummary = {
+        ...SAMPLE_PROJECT_SUMMARY,
+        id: "proj_2",
+        name: "Project Beta (Stale Cache)",
+      };
+      const proj3Authoritative: ProjectSummary = {
+        ...SAMPLE_PROJECT_SUMMARY,
+        id: "proj_3",
+        name: "Project Gamma (Retry #6 Authoritative)",
+      };
+      const proj3Detail: ProjectDetailResponse = {
+        ...SAMPLE_PROJECT_DETAIL,
+        project: {
+          ...SAMPLE_PROJECT_DETAIL.project,
+          id: "proj_3",
+          name: "Project Gamma (Retry #6 Authoritative)",
+        },
+      };
+
+      let listGetCount = 0;
+      const deletedFolders = new Set<string>();
+      let resolveHeldDeleteList!: (res: Response) => void;
+      const heldDeleteList = new Promise<Response>((res) => {
+        resolveHeldDeleteList = res;
+      });
+      let resolveRetry4!: (res: Response) => void;
+      const heldRetry4 = new Promise<Response>((res) => {
+        resolveRetry4 = res;
+      });
+      let resolveRetry6!: (res: Response) => void;
+      const heldRetry6 = new Promise<Response>((res) => {
+        resolveRetry6 = res;
+      });
+
+      const { mockFetch } = createMockApiFetch({
+        onRequest: (url, init) => {
+          const method = (init?.method ?? "GET").toUpperCase();
+          if (url.endsWith("/api/folders") && method === "GET") {
+            return jsonResponse({
+              folders: [folder1, folder2].filter(
+                (f) => !deletedFolders.has(f.id),
+              ),
+            });
+          }
+          if (url.endsWith("/api/folders/folder_1") && method === "DELETE") {
+            deletedFolders.add("folder_1");
+            return jsonResponse({ deleted: true });
+          }
+          if (url.endsWith("/api/folders/folder_2") && method === "DELETE") {
+            deletedFolders.add("folder_2");
+            return jsonResponse({ deleted: true });
+          }
+          if (url.endsWith("/api/projects") && method === "GET") {
+            listGetCount += 1;
+            if (listGetCount === 1) {
+              // Pre-delete cache ONLY knows [proj_1, proj_2]
+              return jsonResponse({
+                projects: [SAMPLE_PROJECT_SUMMARY, proj2StaleCached],
+              });
+            }
+            if (listGetCount === 2) {
+              // Post-delete GET #2 from handleDeleteProject — held while folder_1 delete fires
+              return heldDeleteList;
+            }
+            if (listGetCount === 3) {
+              // Superseding folder_1 refresh GET #3 FAILS with transient 500!
+              return jsonResponse({ error: "Transient folder 1 error" }, 500);
+            }
+            if (listGetCount === 4) {
+              // First delayed retry GET #4 — held while folder_2 delete fires & cancels it!
+              return heldRetry4;
+            }
+            if (listGetCount === 5) {
+              // Superseding folder_2 refresh GET #5 ALSO FAILS with transient 500!
+              return jsonResponse({ error: "Transient folder 2 error" }, 500);
+            }
+            if (listGetCount === 6) {
+              // Second delayed retry GET #6 — held so we verify NO premature stale redirect!
+              return heldRetry6;
+            }
+            return jsonResponse({ projects: [proj3Authoritative] });
+          }
+          if (url.includes("/api/projects/proj_1") && method === "DELETE") {
+            return jsonResponse({ deleted: true, id: "proj_1" });
+          }
+          if (url.includes("/api/projects/proj_3") && method === "GET") {
+            return jsonResponse(proj3Detail);
+          }
+          return undefined;
+        },
+      });
+
+      const app = renderAppAt("/projects/proj_1/overview", {
+        session: makeSession(),
+        mockFetch,
+      });
+
+      expect(
+        await screen.findByRole("button", {
+          name: /Delete FR Retail Banking Benchmark/i,
+        }),
+      ).toBeInTheDocument();
+
+      // 1) Delete active proj_1 -> holds post-delete list GET #2
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /Delete FR Retail Banking Benchmark/i,
+        }),
+      );
+      await waitFor(() => expect(listGetCount).toBe(2));
+
+      // 2) Delete folder_1 -> cancels GET #2 and fires GET #3 (500) -> triggers retry GET #4
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /Delete folder Banking Benchmarks/i,
+        }),
+      );
+      resolveHeldDeleteList(jsonResponse({ projects: [proj2StaleCached] }));
+
+      await waitFor(() => expect(listGetCount).toBe(4));
+      expect(app.router.state.location.pathname).toBe(
+        "/projects/proj_1/overview",
+      );
+
+      // 3) Delete folder_2 while retry GET #4 is held -> cancels GET #4, fires GET #5 (500),
+      //    and MUST re-evaluate the latest generation & issue retry GET #6!
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /Delete folder Insurance Benchmarks/i,
+        }),
+      );
+      resolveRetry4(jsonResponse({ projects: [proj2StaleCached] }));
+
+      await waitFor(() => expect(listGetCount).toBe(6));
+
+      // While retry GET #6 is still pending, MUST NOT prematurely redirect to stale cached proj_2!
+      expect(app.router.state.location.pathname).toBe(
+        "/projects/proj_1/overview",
+      );
+
+      // 4) Resolve retry GET #6 with authoritative [proj_3] -> redirects to /projects/proj_3/overview!
+      resolveRetry6(jsonResponse({ projects: [proj3Authoritative] }));
+      await waitFor(() => {
+        expect(app.router.state.location.pathname).toBe(
+          "/projects/proj_3/overview",
+        );
+      });
+      app.unmount();
+    });
   });
 });

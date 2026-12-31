@@ -2955,4 +2955,80 @@ describe("M2d — Safe SQLite -> Postgres 16 Migration Engine (Hardened Rehearsa
       }),
     ).rejects.toMatchObject({ code: "DATA_INTEGRITY_ERROR" });
   });
+
+  it("M6a (P0.2): stages a cleanly closed WAL-mode SQLite DB with no -wal/-shm sidecars via Online Backup into writable scratch and reuses the frozen snapshot for live import + resume-verified check", async () => {
+    const caseDir = path.join(tmpRoot, "case-m6a-wal-closed");
+    const legacyDataDir = path.join(caseDir, "legacy-data");
+    const stagingDir = path.join(caseDir, "staging");
+    const storageDir = path.join(caseDir, "storage");
+    fs.mkdirSync(legacyDataDir, { recursive: true });
+    fs.mkdirSync(stagingDir, { recursive: true });
+    fs.mkdirSync(storageDir, { recursive: true });
+
+    const sourceDbPath = path.join(legacyDataDir, "benchmark.db");
+    const sqlite = new Database(sourceDbPath);
+    sqlite.pragma("journal_mode = WAL");
+    sqlite.pragma("foreign_keys = ON");
+    sqlite.exec(V7_SQLITE_DDL);
+    seedCoreV7Rows(sqlite, legacyDataDir);
+    sqlite.close();
+
+    // Cleanly closed WAL database MUST have removed -wal and -shm while remaining in WAL mode
+    expect(fs.existsSync(`${sourceDbPath}-wal`)).toBe(false);
+    expect(fs.existsSync(`${sourceDbPath}-shm`)).toBe(false);
+
+    const sourceShaBefore = sha256Buffer(fs.readFileSync(sourceDbPath));
+
+    // Stage frozen Online Backup snapshot into writable scratch (exact runbook procedure)
+    const frozenSnapPath = path.join(stagingDir, "benchmark.frozen.sqlite");
+    const stageSrc = new Database(sourceDbPath, {
+      readonly: true,
+      fileMustExist: true,
+    });
+    try {
+      expect(stageSrc.pragma("journal_mode", { simple: true })).toBe("wal");
+      await stageSrc.backup(frozenSnapPath);
+    } finally {
+      stageSrc.close();
+    }
+
+    // Source SQLite DB is untouched
+    expect(sha256Buffer(fs.readFileSync(sourceDbPath))).toBe(sourceShaBefore);
+
+    // Simulate read-only bind mount on legacy blob directory while keeping stagingDir writable
+    fs.chmodSync(legacyDataDir, 0o555);
+    const storage = createLocalStorageProvider({ rootDir: storageDir });
+    try {
+      // 1. Live import from frozen snapshot in writable staging + read-only legacy blob dir
+      const liveResult = await migrateSqliteToPostgres({
+        sourceDbPath: frozenSnapPath,
+        sourceDataDir: legacyDataDir,
+        db,
+        storage,
+        workspaceId: "ws-wal-closed",
+        requireWriteFreeze: true,
+        confirmWriteFreeze: true,
+        vaultOptions: { masterKey: TEST_KEK_BUF },
+      });
+      expect(liveResult.dryRun).toBe(false);
+      expect(liveResult.verification?.ok).toBe(true);
+      expect(liveResult.verification?.manifestParity.overallMatch).toBe(true);
+
+      // 2. Zero-write --dry-run --resume-verified against the EXACT SAME frozen snapshot
+      const verifyResult = await migrateSqliteToPostgres({
+        sourceDbPath: frozenSnapPath,
+        sourceDataDir: legacyDataDir,
+        db,
+        storage,
+        workspaceId: "ws-wal-closed",
+        dryRun: true,
+        resumeVerified: true,
+        vaultOptions: { masterKey: TEST_KEK_BUF },
+      });
+      expect(verifyResult.resumedVerified).toBe(true);
+      expect(verifyResult.verification?.ok).toBe(true);
+    } finally {
+      fs.chmodSync(legacyDataDir, 0o755);
+    }
+  });
 });

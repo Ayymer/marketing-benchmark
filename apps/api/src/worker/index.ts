@@ -1,11 +1,6 @@
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import {
-  createLocalStorageProvider,
-  createS3StorageConfigFromEnv,
-  createS3StorageProvider,
-  type StorageProvider,
-} from "@perca/core/storage";
+import { resolveDatabaseUrl } from "../runtime/database-url.js";
+import { isDirectExecution } from "../runtime/entrypoint.js";
+import { resolveRuntimeStorage } from "../runtime/storage.js";
 import {
   DEFAULT_WORKER_BOSS_POOL_MAX,
   DEFAULT_WORKER_DB_POOL_MAX,
@@ -24,25 +19,12 @@ function parsePositiveIntEnv(name: string, fallback: number): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-function resolveWorkerStorage(): StorageProvider {
-  const hasS3Bucket = Boolean(process.env.S3_BUCKET?.trim());
-  if (hasS3Bucket) {
-    const config = createS3StorageConfigFromEnv(process.env);
-    return createS3StorageProvider(config);
-  }
-  const rootDir =
-    process.env.PERCA_STORAGE_DIR?.trim() ||
-    path.resolve(process.cwd(), "data/storage");
-  return createLocalStorageProvider({ rootDir });
-}
-
 export async function startWorkerProcess(
   overrides: Partial<WorkerRuntimeOptions> = {},
 ): Promise<WorkerRuntime> {
-  const connectionString =
-    overrides.connectionString ??
-    (process.env.DATABASE_URL?.trim() ||
-      "postgres://perca:perca_dev_password@127.0.0.1:5432/perca_dev");
+  const connectionString = resolveDatabaseUrl({
+    override: overrides.connectionString,
+  });
 
   const dbPoolMax =
     overrides.dbPoolMax ??
@@ -54,7 +36,7 @@ export async function startWorkerProcess(
     overrides.shutdownTimeoutMs ??
     parsePositiveIntEnv("WORKER_SHUTDOWN_TIMEOUT_MS", 30_000);
 
-  const storage = overrides.storage ?? resolveWorkerStorage();
+  const storage = overrides.storage ?? resolveRuntimeStorage();
 
   const runtime = createWorkerRuntime({
     connectionString,
@@ -70,19 +52,7 @@ export async function startWorkerProcess(
   return runtime;
 }
 
-function isDirectExecution(): boolean {
-  const entryArg = process.argv[1];
-  if (!entryArg) return false;
-  try {
-    return (
-      path.resolve(entryArg) === path.resolve(fileURLToPath(import.meta.url))
-    );
-  } catch {
-    return false;
-  }
-}
-
-if (isDirectExecution()) {
+if (isDirectExecution(import.meta.url)) {
   let activeRuntime: WorkerRuntime | null = null;
   let signalHandled = false;
 

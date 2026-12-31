@@ -1,6 +1,12 @@
 import { redactSecretValue, sanitizeAgentOutput } from "@perca/core";
 import { assertPgIdentifier } from "@perca/core/db";
-import type { MediaKind } from "@perca/core/media";
+import {
+  type CacheRemoteMediaResult,
+  MediaCacheError,
+  type MediaCacheErrorCode,
+  type MediaKind,
+  type VideoMediaWorkerDelegate,
+} from "@perca/core/media";
 import {
   DEFAULT_PAID_JOB_EXPIRE_SECONDS,
   type PaidBossProducer,
@@ -359,9 +365,185 @@ export function sanitizeWorkerError(err: unknown): Error {
       err as { code: string }
     ).code;
   }
+  if (
+    err &&
+    typeof err === "object" &&
+    typeof (err as { httpStatus?: unknown }).httpStatus === "number" &&
+    Number.isInteger((err as { httpStatus: number }).httpStatus) &&
+    (err as { httpStatus: number }).httpStatus >= 400 &&
+    (err as { httpStatus: number }).httpStatus <= 599
+  ) {
+    (sanitized as Error & { httpStatus?: number }).httpStatus = (
+      err as { httpStatus: number }
+    ).httpStatus;
+  }
   // Scrub stack trace too so pg-boss error serialization never leaks raw secrets
   if (sanitized.stack) {
     sanitized.stack = sanitizeAgentOutput(redactSecretValue(sanitized.stack));
   }
   return sanitized;
+}
+
+export type MediaCacheBossClient = BossSender & Pick<PgBoss, "getJobById">;
+
+export interface WorkerVideoMediaCacheDelegateOptions {
+  /** Maximum time to wait for the worker to complete a video job. Defaults to 120_000 ms. */
+  timeoutMs?: number;
+  /** Polling interval for `boss.getJobById`. Defaults to 150 ms. */
+  pollIntervalMs?: number;
+}
+
+const VALID_MEDIA_CACHE_ERROR_CODES = new Set<string>([
+  "SSRF_BLOCKED",
+  "INVALID_URL",
+  "UNSUPPORTED_MIME",
+  "MEDIA_TOO_LARGE",
+  "CACHE_CAP_EXCEEDED",
+  "PATH_TRAVERSAL",
+  "FETCH_FAILED",
+  "INVALID_RANGE",
+  "INVALID_SETTINGS",
+  "NOT_FOUND",
+  "ABORTED",
+  "VIDEO_WORKER_REQUIRED",
+  "MEDIA_CACHE_TIMEOUT",
+]);
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(
+        new MediaCacheError("ABORTED", "Media caching aborted by caller.", 499),
+      );
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(
+        new MediaCacheError("ABORTED", "Media caching aborted by caller.", 499),
+      );
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function isCacheRemoteMediaResult(
+  value: unknown,
+): value is CacheRemoteMediaResult {
+  if (!value || typeof value !== "object") return false;
+  const obj = value as Record<string, unknown>;
+  return Boolean(
+    obj.asset &&
+      typeof obj.asset === "object" &&
+      typeof (obj.asset as Record<string, unknown>).id === "string" &&
+      typeof obj.deduplicated === "boolean" &&
+      typeof obj.reusedByUrl === "boolean",
+  );
+}
+
+function extractWorkerFailureError(output: unknown): MediaCacheError {
+  const rec =
+    output && typeof output === "object"
+      ? (output as Record<string, unknown>)
+      : {};
+  const rawCode = typeof rec.code === "string" ? rec.code : "FETCH_FAILED";
+  const code: MediaCacheErrorCode = VALID_MEDIA_CACHE_ERROR_CODES.has(rawCode)
+    ? (rawCode as MediaCacheErrorCode)
+    : "FETCH_FAILED";
+  const message =
+    typeof rec.message === "string" && rec.message.trim().length > 0
+      ? sanitizeWorkerErrorMessage(rec.message)
+      : "Worker failed to cache remote video media.";
+  const httpStatus =
+    typeof rec.httpStatus === "number" &&
+    Number.isInteger(rec.httpStatus) &&
+    rec.httpStatus >= 400 &&
+    rec.httpStatus <= 599
+      ? rec.httpStatus
+      : 502;
+  return new MediaCacheError(code, message, httpStatus);
+}
+
+/**
+ * Builds a `VideoMediaWorkerDelegate` that offloads `mediaKind === "video"`
+ * caching & `ffprobe`/`ffmpeg` transcoding to the dedicated worker via
+ * `pg-boss` (`QUEUE_MEDIA_CACHE`) and awaits the completed job output so the
+ * default synchronous HTTP API contract is preserved without ever spawning
+ * `ffmpeg`/`ffprobe` inside the 512 MiB HTTP API container (P0.4).
+ */
+export function createWorkerVideoMediaCacheDelegate(
+  boss: MediaCacheBossClient,
+  options: WorkerVideoMediaCacheDelegateOptions = {},
+): VideoMediaWorkerDelegate {
+  const timeoutMs = Math.max(100, options.timeoutMs ?? 120_000);
+  const pollIntervalMs = Math.max(10, options.pollIntervalMs ?? 150);
+
+  return async (input): Promise<CacheRemoteMediaResult> => {
+    if (input.signal?.aborted) {
+      throw new MediaCacheError(
+        "ABORTED",
+        "Media caching aborted by caller.",
+        499,
+      );
+    }
+
+    const jobId = await enqueueMediaCacheJob(boss, {
+      workspaceId: input.workspaceId,
+      sourceUrl: input.sourceUrl,
+      mediaKind: "video",
+      declaredWidth: input.declaredWidth,
+      declaredHeight: input.declaredHeight,
+      declaredDurationSec: input.declaredDurationSec,
+    });
+
+    const deadline = Date.now() + timeoutMs;
+
+    while (true) {
+      if (input.signal?.aborted) {
+        throw new MediaCacheError(
+          "ABORTED",
+          "Media caching aborted by caller.",
+          499,
+        );
+      }
+
+      const job = await boss.getJobById<MediaCacheJobPayload>(
+        QUEUE_MEDIA_CACHE,
+        jobId,
+        { includeArchive: true },
+      );
+
+      if (job) {
+        if (job.state === "completed") {
+          if (isCacheRemoteMediaResult(job.output)) {
+            return job.output;
+          }
+          throw new MediaCacheError(
+            "FETCH_FAILED",
+            "Worker completed media.cache job with an unexpected output payload.",
+            502,
+          );
+        }
+        if (job.state === "failed" || job.state === "cancelled") {
+          throw extractWorkerFailureError(job.output);
+        }
+      }
+
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw new MediaCacheError(
+          "MEDIA_CACHE_TIMEOUT",
+          "Timed out waiting for worker to process video media.",
+          504,
+        );
+      }
+
+      await sleepAbortable(Math.min(pollIntervalMs, remaining), input.signal);
+    }
+  };
 }

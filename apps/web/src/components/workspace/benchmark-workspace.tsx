@@ -455,6 +455,13 @@ export function BenchmarkWorkspace({
   const refreshGenByScopeRef = React.useRef<Map<string, number>>(new Map());
   const presetGenRef = React.useRef(0);
   const listRefreshGenRef = React.useRef(0);
+  const deleteRedirectGenRef = React.useRef(0);
+  const activeListInvalidationRef = React.useRef<Promise<boolean> | null>(null);
+  const lastListInvalidationOutcomeRef = React.useRef<{
+    gen: number;
+    ok: boolean;
+    completedFailure: boolean;
+  }>({ gen: 0, ok: false, completedFailure: false });
   const downloadGenRef = React.useRef(0);
   const deletedProjectIdsRef = React.useRef<Set<string>>(new Set());
   const newProjectSubmitOriginRef = React.useRef<ProjectSubmitOrigin | null>(
@@ -495,6 +502,13 @@ export function BenchmarkWorkspace({
       refreshGenByScopeRef.current.clear();
       presetGenRef.current += 1;
       listRefreshGenRef.current += 1;
+      deleteRedirectGenRef.current += 1;
+      activeListInvalidationRef.current = null;
+      lastListInvalidationOutcomeRef.current = {
+        gen: listRefreshGenRef.current,
+        ok: false,
+        completedFailure: false,
+      };
       downloadGenRef.current += 1;
       openTregDialogScopeRef.current = null;
       abortAllPending();
@@ -527,6 +541,13 @@ export function BenchmarkWorkspace({
     deletedProjectIdsRef.current.clear();
     presetGenRef.current += 1;
     listRefreshGenRef.current += 1;
+    deleteRedirectGenRef.current += 1;
+    activeListInvalidationRef.current = null;
+    lastListInvalidationOutcomeRef.current = {
+      gen: listRefreshGenRef.current,
+      ok: false,
+      completedFailure: false,
+    };
     setLoadingPreset(false);
     setStartingRunsByScope({});
     setActiveRunsByScope({});
@@ -585,27 +606,52 @@ export function BenchmarkWorkspace({
       }),
   });
 
+  // Shared, generation-independent queryFn for workspace project lists (P0.5):
+  // captures `listRefreshGenRef.current` at invocation time instead of binding
+  // a one-off delete generation in an outer closure, so any subsequent
+  // `invalidateQueries` / `fetchQuery` before a React rerender always runs cleanly
+  // while superseded in-flight snapshots still reject and never overwrite cache.
+  const createProjectsListQueryFn = React.useCallback(
+    (targetWorkspaceId: string | null) =>
+      async ({
+        signal,
+      }: {
+        signal: AbortSignal;
+      }): Promise<{ projects: ProjectSummary[] }> => {
+        const fetchGen = listRefreshGenRef.current;
+        const fetchSessionGen = latestSessionGenRef.current;
+        const res = await apiFetchJson<{ projects: ProjectSummary[] }>(
+          "/api/projects",
+          {
+            method: "GET",
+            workspaceId: targetWorkspaceId,
+            signal,
+            fetch: appFetch,
+          },
+        );
+        if (
+          signal.aborted ||
+          listRefreshGenRef.current !== fetchGen ||
+          latestWorkspaceRef.current !== targetWorkspaceId ||
+          latestSessionGenRef.current !== fetchSessionGen
+        ) {
+          throw new DOMException("Superseded project list fetch", "AbortError");
+        }
+        return {
+          projects: (res.projects ?? []).filter(
+            (p) => !deletedProjectIdsRef.current.has(p.id),
+          ),
+        };
+      },
+    [appFetch],
+  );
+
   const projectsQuery = useQuery({
     queryKey: activeWorkspaceId
       ? queryKeys.projects.list(activeWorkspaceId)
       : ["ws", "__none__", "projects", "list"],
     enabled: Boolean(activeWorkspaceId),
-    queryFn: async ({ signal }) => {
-      const res = await apiFetchJson<{ projects: ProjectSummary[] }>(
-        "/api/projects",
-        {
-          method: "GET",
-          workspaceId: activeWorkspaceId,
-          signal,
-          fetch: appFetch,
-        },
-      );
-      return {
-        projects: (res.projects ?? []).filter(
-          (p) => !deletedProjectIdsRef.current.has(p.id),
-        ),
-      };
-    },
+    queryFn: createProjectsListQueryFn(activeWorkspaceId),
   });
 
   const presetsQuery = useQuery({
@@ -1076,20 +1122,52 @@ export function BenchmarkWorkspace({
     ],
   );
 
-  // Round 4 P0.2: Coordinate ALL project-list invalidations through QueryClient after
-  // cancelling any older in-flight GET and bumping listRefreshGenRef so superseded
-  // post-delete snapshots can NEVER overwrite a newer project list.
+  // Round 4 P0.2 + Round 2 P0.3/P0.5: Coordinate ALL project-list invalidations
+  // through QueryClient after cancelling any older in-flight GET and bumping
+  // listRefreshGenRef, using the shared generation-independent queryFn and
+  // propagating refresh success/failure so a failed superseding folder refresh
+  // triggers a fresh retry before handleDeleteProject redirects.
   const invalidateProjectList = React.useCallback(
-    async (targetWorkspaceId: string) => {
-      listRefreshGenRef.current += 1;
+    async (targetWorkspaceId: string): Promise<boolean> => {
+      const targetGen = ++listRefreshGenRef.current;
       const listKey = queryKeys.projects.list(targetWorkspaceId);
-      await queryClient.cancelQueries({ queryKey: listKey, exact: true });
-      await queryClient.invalidateQueries({
-        queryKey: listKey,
-        exact: true,
-      });
+      const task = (async (): Promise<boolean> => {
+        await queryClient.cancelQueries({ queryKey: listKey, exact: true });
+        try {
+          await queryClient.fetchQuery<{ projects: ProjectSummary[] }>({
+            queryKey: listKey,
+            staleTime: 0,
+            retry: false,
+            queryFn: createProjectsListQueryFn(targetWorkspaceId),
+          });
+          lastListInvalidationOutcomeRef.current = {
+            gen: targetGen,
+            ok: true,
+            completedFailure: false,
+          };
+          return true;
+        } catch {
+          const wasSuperseded = listRefreshGenRef.current !== targetGen;
+          if (lastListInvalidationOutcomeRef.current.gen <= targetGen) {
+            lastListInvalidationOutcomeRef.current = {
+              gen: targetGen,
+              ok: false,
+              completedFailure: !wasSuperseded,
+            };
+          }
+          return false;
+        }
+      })();
+      activeListInvalidationRef.current = task;
+      try {
+        return await task;
+      } finally {
+        if (activeListInvalidationRef.current === task) {
+          activeListInvalidationRef.current = null;
+        }
+      }
     },
-    [queryClient],
+    [queryClient, createProjectsListQueryFn],
   );
 
   // Sidebar & folder mutations (all workspace-scoped + independently guarded: P0.2, P0.5, P0.6)
@@ -1136,6 +1214,7 @@ export function BenchmarkWorkspace({
         return;
       }
 
+      deleteRedirectGenRef.current += 1;
       navigateTo(`/projects/${encodeURIComponent(created.id)}/overview`);
     } catch (err) {
       if (
@@ -1235,10 +1314,14 @@ export function BenchmarkWorkspace({
         return;
       }
 
-      // Round 4 P0.2: Coordinate post-delete list reads strictly through QueryClient after
-      // cancelling older in-flight reads, guarding by monotonic listRefreshGenRef so
-      // superseded snapshots can NEVER overwrite a newer create/delete list refetch!
+      // Round 4 P0.2 + M6a M5b-4: Coordinate post-delete list reads strictly through
+      // QueryClient after cancelling older in-flight reads, guarding cache writes by
+      // monotonic listRefreshGenRef while tracking redirect ownership separately in
+      // deleteRedirectGenRef so concurrent folder mutations (handleDeleteFolder /
+      // handleAssignProjectFolder) can refresh the list without cancelling redirect
+      // away from a deleted project route!
       const listKey = queryKeys.projects.list(capturedWorkspaceId);
+      const deleteGen = ++deleteRedirectGenRef.current;
       const postDeleteListGen = ++listRefreshGenRef.current;
       await queryClient.cancelQueries({ queryKey: listKey, exact: true });
       queryClient.setQueryData<{ projects: ProjectSummary[] }>(
@@ -1253,111 +1336,158 @@ export function BenchmarkWorkspace({
             : prev,
       );
 
-      const isCurrentListRefresh = () =>
+      const isDeleteOwner = () =>
         isMountedRef.current &&
         !controller.signal.aborted &&
         latestWorkspaceRef.current === capturedWorkspaceId &&
         latestSessionGenRef.current === capturedSessionGen &&
-        listRefreshGenRef.current === postDeleteListGen;
+        deleteRedirectGenRef.current === deleteGen;
 
-      if (!isCurrentListRefresh()) {
+      if (!isDeleteOwner()) {
         return;
       }
 
       const fetchFreshProjectList = async (): Promise<ProjectSummary[]> => {
-        const freshRes = await queryClient.fetchQuery<{
-          projects: ProjectSummary[];
-        }>({
-          queryKey: listKey,
-          staleTime: 0,
-          retry: false,
-          queryFn: async ({ signal }) => {
-            const combined = new AbortController();
-            const onAbort = () => combined.abort();
-            if (signal.aborted || controller.signal.aborted) {
-              combined.abort();
-            } else {
-              signal.addEventListener("abort", onAbort, { once: true });
-              controller.signal.addEventListener("abort", onAbort, {
-                once: true,
-              });
-            }
-            try {
-              const res = await apiFetchJson<{ projects: ProjectSummary[] }>(
-                "/api/projects",
-                {
-                  method: "GET",
-                  workspaceId: capturedWorkspaceId,
-                  signal: combined.signal,
-                  fetch: appFetch,
-                },
-              );
-              if (
-                signal.aborted ||
-                controller.signal.aborted ||
-                listRefreshGenRef.current !== postDeleteListGen ||
-                latestWorkspaceRef.current !== capturedWorkspaceId ||
-                latestSessionGenRef.current !== capturedSessionGen
-              ) {
-                throw new DOMException(
-                  "Superseded project list fetch",
-                  "AbortError",
-                );
-              }
-              return {
-                projects: (res.projects ?? []).filter(
-                  (p) => !deletedProjectIdsRef.current.has(p.id),
-                ),
-              };
-            } finally {
-              signal.removeEventListener("abort", onAbort);
-              controller.signal.removeEventListener("abort", onAbort);
-            }
-          },
-        });
-        return (freshRes.projects ?? []).filter(
-          (p) => !deletedProjectIdsRef.current.has(p.id),
-        );
-      };
-
-      let postDeleteProjects: ProjectSummary[] | null = null;
-      try {
-        postDeleteProjects = await fetchFreshProjectList();
-      } catch {
-        // If superseded by a newer list refresh (e.g. another delete or create), stop cleanly.
-        if (!isCurrentListRefresh()) {
-          return;
+        const onControllerAbort = () => {
+          void queryClient.cancelQueries({ queryKey: listKey, exact: true });
+        };
+        if (controller.signal.aborted) {
+          throw new DOMException(
+            "Delete project list fetch aborted",
+            "AbortError",
+          );
         }
-        // Round 4 P0.2: On genuine post-delete GET failure, await a retry read BEFORE
-        // choosing a navigation destination instead of falling back immediately to pre-delete cache.
+        controller.signal.addEventListener("abort", onControllerAbort, {
+          once: true,
+        });
         try {
-          await queryClient.cancelQueries({ queryKey: listKey, exact: true });
-          if (!isCurrentListRefresh()) {
-            return;
-          }
-          postDeleteProjects = await fetchFreshProjectList();
-        } catch {
-          if (!isCurrentListRefresh()) {
-            return;
-          }
-          // Both post-delete GET and retry failed: fall back strictly to pruned QueryClient cache
-          const cached = queryClient.getQueryData<{
+          const freshRes = await queryClient.fetchQuery<{
             projects: ProjectSummary[];
-          }>(listKey);
-          postDeleteProjects = (cached?.projects ?? []).filter(
+          }>({
+            queryKey: listKey,
+            staleTime: 0,
+            retry: false,
+            queryFn: createProjectsListQueryFn(capturedWorkspaceId),
+          });
+          return (freshRes.projects ?? []).filter(
             (p) => !deletedProjectIdsRef.current.has(p.id),
           );
+        } finally {
+          controller.signal.removeEventListener("abort", onControllerAbort);
+        }
+      };
+
+      // Round 4 P0.2 + Round 2 P0.3 + Round 4 P0.4: Coordinate post-delete list
+      // reads strictly through QueryClient. Re-evaluate the latest generation
+      // after every supersession, count ONLY completed non-superseded failures
+      // against the retry limit, and await a fresh retry while this delete still
+      // owns navigation whenever a superseding folder refresh fails (e.g. 500).
+      const awaitActiveListInvalidations = async (): Promise<boolean> => {
+        while (true) {
+          const pending = activeListInvalidationRef.current;
+          if (!pending) return true;
+          await pending.catch(() => false);
+          if (!isDeleteOwner()) {
+            return false;
+          }
+        }
+      };
+
+      const MAX_OWN_COMPLETED_FAILURES = 2;
+      const MAX_SUPERSEDED_COMPLETED_FAILURES = 5;
+      let ownCompletedFailures = 0;
+      let supersededCompletedFailures = 0;
+      let currentAttemptGen = postDeleteListGen;
+      let postDeleteProjects: ProjectSummary[] | null = null;
+      let resolvedFromFreshRead = false;
+
+      while (true) {
+        if (!isDeleteOwner()) {
+          return;
+        }
+
+        if (listRefreshGenRef.current !== currentAttemptGen) {
+          if (!(await awaitActiveListInvalidations())) {
+            return;
+          }
+
+          const latestGen = listRefreshGenRef.current;
+          const latestOutcome = lastListInvalidationOutcomeRef.current;
+          if (latestOutcome.gen === latestGen && latestOutcome.ok) {
+            const cached = queryClient.getQueryData<{
+              projects: ProjectSummary[];
+            }>(listKey);
+            postDeleteProjects = (cached?.projects ?? []).filter(
+              (p) => !deletedProjectIdsRef.current.has(p.id),
+            );
+            resolvedFromFreshRead = true;
+            break;
+          }
+
+          if (
+            latestOutcome.gen === latestGen &&
+            latestOutcome.completedFailure
+          ) {
+            supersededCompletedFailures += 1;
+            if (
+              supersededCompletedFailures >= MAX_SUPERSEDED_COMPLETED_FAILURES
+            ) {
+              break;
+            }
+          }
+
+          currentAttemptGen = ++listRefreshGenRef.current;
+          await queryClient.cancelQueries({ queryKey: listKey, exact: true });
+          if (!isDeleteOwner()) {
+            return;
+          }
+          if (listRefreshGenRef.current !== currentAttemptGen) {
+            continue;
+          }
+        }
+
+        try {
+          postDeleteProjects = await fetchFreshProjectList();
+          if (!isDeleteOwner()) {
+            return;
+          }
+          if (listRefreshGenRef.current === currentAttemptGen) {
+            resolvedFromFreshRead = true;
+            break;
+          }
+          // Superseded while resolving -> re-evaluate latest generation on next iteration.
+        } catch {
+          if (!isDeleteOwner()) {
+            return;
+          }
+          if (listRefreshGenRef.current !== currentAttemptGen) {
+            // Cancelled/superseded by a concurrent folder mutation — do NOT count
+            // as a completed failure; re-evaluate the superseding generation!
+            continue;
+          }
+          ownCompletedFailures += 1;
+          if (ownCompletedFailures >= MAX_OWN_COMPLETED_FAILURES) {
+            break;
+          }
+          currentAttemptGen = ++listRefreshGenRef.current;
+          await queryClient.cancelQueries({ queryKey: listKey, exact: true });
         }
       }
 
-      // Round 4 P0.1 + P0.5 + P0.6: Recheck mounted lifetime, session, workspace, route
-      // stability, and latest list refresh ownership AFTER all awaits. If the unchanged
+      if (!resolvedFromFreshRead) {
+        const cached = queryClient.getQueryData<{
+          projects: ProjectSummary[];
+        }>(listKey);
+        postDeleteProjects = (cached?.projects ?? []).filter(
+          (p) => !deletedProjectIdsRef.current.has(p.id),
+        );
+      }
+
+      // Round 4 P0.1 + P0.5 + P0.6 + M5b-4: Recheck mounted lifetime, session, workspace,
+      // route stability, and delete-redirect ownership AFTER all awaits. If the unchanged
       // current route belongs to ANY confirmed deleted project ID, redirect using the
       // latest post-delete list!
-      if (
-        !isCurrentListRefresh() ||
-        navigationEpochRef.current !== capturedNavEpoch
-      ) {
+      if (!isDeleteOwner() || navigationEpochRef.current !== capturedNavEpoch) {
         return;
       }
 
@@ -1398,6 +1528,7 @@ export function BenchmarkWorkspace({
   const handleCreateFolder = async (name: string) => {
     if (!canWrite || !activeWorkspaceId) return;
     const capturedWorkspaceId = activeWorkspaceId;
+    const capturedSessionGen = latestSessionGenRef.current;
     const controller = new AbortController();
     activeAbortControllersRef.current.add(controller);
     try {
@@ -1408,7 +1539,14 @@ export function BenchmarkWorkspace({
         signal: controller.signal,
         fetch: appFetch,
       });
-      if (controller.signal.aborted) return;
+      if (
+        !isMountedRef.current ||
+        controller.signal.aborted ||
+        latestWorkspaceRef.current !== capturedWorkspaceId ||
+        latestSessionGenRef.current !== capturedSessionGen
+      ) {
+        return;
+      }
       await queryClient.invalidateQueries({
         queryKey: queryKeys.folders(capturedWorkspaceId),
       });
@@ -1420,6 +1558,7 @@ export function BenchmarkWorkspace({
   const handleRenameFolder = async (folderId: string, name: string) => {
     if (!canWrite || !activeWorkspaceId) return;
     const capturedWorkspaceId = activeWorkspaceId;
+    const capturedSessionGen = latestSessionGenRef.current;
     const controller = new AbortController();
     activeAbortControllersRef.current.add(controller);
     try {
@@ -1430,7 +1569,14 @@ export function BenchmarkWorkspace({
         signal: controller.signal,
         fetch: appFetch,
       });
-      if (controller.signal.aborted) return;
+      if (
+        !isMountedRef.current ||
+        controller.signal.aborted ||
+        latestWorkspaceRef.current !== capturedWorkspaceId ||
+        latestSessionGenRef.current !== capturedSessionGen
+      ) {
+        return;
+      }
       await queryClient.invalidateQueries({
         queryKey: queryKeys.folders(capturedWorkspaceId),
       });
@@ -1442,6 +1588,7 @@ export function BenchmarkWorkspace({
   const handleDeleteFolder = async (folderId: string) => {
     if (!canWrite || !activeWorkspaceId) return;
     const capturedWorkspaceId = activeWorkspaceId;
+    const capturedSessionGen = latestSessionGenRef.current;
     const controller = new AbortController();
     activeAbortControllersRef.current.add(controller);
     try {
@@ -1451,7 +1598,14 @@ export function BenchmarkWorkspace({
         signal: controller.signal,
         fetch: appFetch,
       });
-      if (controller.signal.aborted) return;
+      if (
+        !isMountedRef.current ||
+        controller.signal.aborted ||
+        latestWorkspaceRef.current !== capturedWorkspaceId ||
+        latestSessionGenRef.current !== capturedSessionGen
+      ) {
+        return;
+      }
       await Promise.all([
         queryClient.invalidateQueries({
           queryKey: queryKeys.folders(capturedWorkspaceId),
@@ -1469,6 +1623,7 @@ export function BenchmarkWorkspace({
   ) => {
     if (!canWrite || !activeWorkspaceId) return;
     const capturedWorkspaceId = activeWorkspaceId;
+    const capturedSessionGen = latestSessionGenRef.current;
     const controller = new AbortController();
     activeAbortControllersRef.current.add(controller);
     try {
@@ -1479,7 +1634,14 @@ export function BenchmarkWorkspace({
         signal: controller.signal,
         fetch: appFetch,
       });
-      if (controller.signal.aborted) return;
+      if (
+        !isMountedRef.current ||
+        controller.signal.aborted ||
+        latestWorkspaceRef.current !== capturedWorkspaceId ||
+        latestSessionGenRef.current !== capturedSessionGen
+      ) {
+        return;
+      }
       await Promise.all([
         invalidateProjectList(capturedWorkspaceId),
         queryClient.invalidateQueries({
@@ -2483,6 +2645,7 @@ export function BenchmarkWorkspace({
               ) {
                 return;
               }
+              deleteRedirectGenRef.current += 1;
               navigateTo(`/projects/${encodeURIComponent(projectId)}/overview`);
             }}
             fetch={appFetch}

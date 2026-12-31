@@ -55,7 +55,9 @@ export type MediaCacheErrorCode =
   | "INVALID_RANGE"
   | "INVALID_SETTINGS"
   | "NOT_FOUND"
-  | "ABORTED";
+  | "ABORTED"
+  | "VIDEO_WORKER_REQUIRED"
+  | "MEDIA_CACHE_TIMEOUT";
 
 export class MediaCacheError extends Error {
   public readonly code: MediaCacheErrorCode;
