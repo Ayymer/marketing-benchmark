@@ -24,11 +24,13 @@ import {
   createFeeSchedule,
   createFolder,
   createInMemoryStorageProvider,
+  createPriceChartMetricRow,
   createRun,
   createSecurityIncidentItem,
   createSwipeBoard,
   deleteFolder,
   deleteManualCapture,
+  deletePriceChartItem,
   deleteSwipeBoardItem,
   feeScheduleSnapshots,
   getBrandProfile,
@@ -57,6 +59,8 @@ import {
   type MediaCachePort,
   observations,
   PERCA_MIGRATIONS_DIR,
+  PriceChartMetricConflictError,
+  priceChartItems,
   RevisionConflictError,
   readManualCaptureFile,
   recomputeClientPoolEstimate,
@@ -1920,5 +1924,154 @@ describe("M2a — Async Postgres Domain Services, Sanitizer & Workspace Isolatio
       .from(feeScheduleSnapshots)
       .where(eq(feeScheduleSnapshots.feeScheduleId, sched.id));
     expect(alphaSnaps).toHaveLength(1);
+  });
+
+  it("R4-P0.1: rejects duplicate creates and ambiguous upserts when legacy trailing-'_' and canonical metric keys coexist", async () => {
+    const db = createAppDb(harness.pool);
+    const { project, brandA } = await seedBenchmarkProject(db, WS_ALPHA, {
+      name: "Price Chart Alias Collision Test",
+    });
+    const canonicalKey = "a".repeat(63);
+    const legacyKey = `${canonicalKey}_`;
+    const now = new Date();
+
+    // 1. Persist legacy 64-char trailing-'_' spelling verbatim (as old normalizer / migration could)
+    await db.insert(priceChartItems).values({
+      id: "legacy-row-1",
+      projectId: project.id,
+      brandId: brandA.id,
+      metricKey: legacyKey,
+      metricLabel: `${canonicalKey} b`,
+      valueText: "€10",
+      notes: "Legacy note",
+      sourceUrl: "https://example.com/legacy",
+      updatedAt: now,
+    });
+
+    // Create-only for canonical 63-char spelling or equivalent label MUST reject with conflict
+    await expect(
+      createPriceChartMetricRow(db, WS_ALPHA, project.id, {
+        brandId: brandA.id,
+        metricLabel: canonicalKey,
+      }),
+    ).rejects.toBeInstanceOf(PriceChartMetricConflictError);
+
+    await expect(
+      createPriceChartMetricRow(db, WS_ALPHA, project.id, {
+        brandId: brandA.id,
+        metricLabel: `${canonicalKey} b`,
+      }),
+    ).rejects.toBeInstanceOf(PriceChartMetricConflictError);
+
+    // 2. Persist BOTH spellings simultaneously for the same brand
+    await db.insert(priceChartItems).values({
+      id: "canonical-row-2",
+      projectId: project.id,
+      brandId: brandA.id,
+      metricKey: canonicalKey,
+      metricLabel: canonicalKey,
+      valueText: "€99",
+      notes: "Canonical note",
+      sourceUrl: "https://example.com/canonical",
+      updatedAt: now,
+    });
+
+    // Editing either spelling while both coexist MUST reject with conflict instead of overwriting the other cell
+    await expect(
+      upsertPriceChartItem(db, WS_ALPHA, project.id, {
+        brandId: brandA.id,
+        metricKey: legacyKey,
+        metricLabel: `${canonicalKey} b`,
+        valueText: "€15",
+        notes: "Updated legacy",
+        sourceUrl: "https://example.com/updated",
+      }),
+    ).rejects.toBeInstanceOf(PriceChartMetricConflictError);
+
+    // Verify BOTH persisted rows' values, notes, and source URLs are completely untouched
+    const rowsAfterConflict = await listProjectPriceChart(
+      db,
+      WS_ALPHA,
+      project.id,
+    );
+    const legacyAfter = rowsAfterConflict?.find((r) => r.id === "legacy-row-1");
+    const canonicalAfter = rowsAfterConflict?.find(
+      (r) => r.id === "canonical-row-2",
+    );
+    expect(legacyAfter?.valueText).toBe("€10");
+    expect(legacyAfter?.notes).toBe("Legacy note");
+    expect(legacyAfter?.sourceUrl).toBe("https://example.com/legacy");
+    expect(canonicalAfter?.valueText).toBe("€99");
+    expect(canonicalAfter?.notes).toBe("Canonical note");
+    expect(canonicalAfter?.sourceUrl).toBe("https://example.com/canonical");
+  });
+
+  it("R4-Final: reconciles 2-brand legacy K_ rows project-wide on save and deletes canonical/alias spellings atomically", async () => {
+    const db = createAppDb(harness.pool);
+    const { project, brandA, brandB } = await seedBenchmarkProject(
+      db,
+      WS_ALPHA,
+      {
+        name: "Two-Brand Legacy Reconciliation",
+      },
+    );
+    const canonicalKey = "b".repeat(63);
+    const legacyKey = `${canonicalKey}_`;
+    const now = new Date();
+
+    // Both Brand A and Brand B persisted on legacy trailing-'_' key K_
+    await db.insert(priceChartItems).values([
+      {
+        id: "two-brand-a",
+        projectId: project.id,
+        brandId: brandA.id,
+        metricKey: legacyKey,
+        metricLabel: `${canonicalKey} x`,
+        valueText: "€5",
+        notes: "Brand A note",
+        sourceUrl: "https://example.com/a",
+        updatedAt: now,
+      },
+      {
+        id: "two-brand-b",
+        projectId: project.id,
+        brandId: brandB.id,
+        metricKey: legacyKey,
+        metricLabel: `${canonicalKey} x`,
+        valueText: "€12",
+        notes: "Brand B note",
+        sourceUrl: "https://example.com/b",
+        updatedAt: now,
+      },
+    ]);
+
+    // Saving Brand A reconciles BOTH Brand A and Brand B to canonical key K, preserving Brand B's fields
+    const updatedA = await upsertPriceChartItem(db, WS_ALPHA, project.id, {
+      brandId: brandA.id,
+      metricKey: legacyKey,
+      metricLabel: `${canonicalKey} x`,
+      valueText: "€7",
+      notes: "Brand A updated",
+      sourceUrl: "https://example.com/a-v2",
+    });
+    expect(updatedA?.metricKey).toBe(canonicalKey);
+
+    const afterSave = await listProjectPriceChart(db, WS_ALPHA, project.id);
+    expect(afterSave).toHaveLength(2);
+    const rowA = afterSave?.find((r) => r.brandId === brandA.id);
+    const rowB = afterSave?.find((r) => r.brandId === brandB.id);
+    expect(rowA?.metricKey).toBe(canonicalKey);
+    expect(rowA?.valueText).toBe("€7");
+    expect(rowB?.metricKey).toBe(canonicalKey);
+    expect(rowB?.valueText).toBe("€12");
+    expect(rowB?.notes).toBe("Brand B note");
+    expect(rowB?.sourceUrl).toBe("https://example.com/b");
+
+    // Deleting by legacy key spelling K_ cleanly deletes the reconciled canonical rows K
+    const deleted = await deletePriceChartItem(db, WS_ALPHA, project.id, {
+      metricKey: legacyKey,
+    });
+    expect(deleted).toBe(true);
+    expect(await listProjectPriceChart(db, WS_ALPHA, project.id)).toEqual([]);
   });
 });

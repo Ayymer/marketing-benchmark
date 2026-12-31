@@ -38,6 +38,17 @@ export const BANKING_PRICE_CHART_TEMPLATE: Array<{
   { metricKey: "welcome_bonus", metricLabel: "Welcome bonus" },
 ];
 
+export class PriceChartMetricConflictError extends Error {
+  public readonly code = "METRIC_KEY_CONFLICT" as const;
+  public readonly metricKey: string;
+
+  constructor(metricKey: string, metricLabel: string) {
+    super(`Metric "${metricLabel}" already exists.`);
+    this.name = "PriceChartMetricConflictError";
+    this.metricKey = metricKey;
+  }
+}
+
 export function normalizeMetricKey(input: string): string {
   const cleaned = String(input || "")
     .trim()
@@ -46,7 +57,8 @@ export function normalizeMetricKey(input: string): string {
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[^a-z0-9]+/g, "_")
     .replace(/^_+|_+$/g, "")
-    .slice(0, 64);
+    .slice(0, 64)
+    .replace(/^_+|_+$/g, "");
   if (!cleaned) {
     throw new Error("Metric key or label is required.");
   }
@@ -588,50 +600,206 @@ export async function upsertPriceChartItem(
     .slice(0, 500);
   const sourceUrl = normalizeOptionalSourceUrl(input.sourceUrl);
   const now = new Date();
-  const id = crypto.randomUUID();
 
-  const [row] = await db
-    .insert(priceChartItems)
-    .values({
-      id,
-      projectId,
-      brandId: input.brandId,
-      metricKey,
-      metricLabel,
-      valueText,
-      notes,
-      sourceUrl,
-      updatedAt: now,
-    })
-    .onConflictDoUpdate({
-      target: [
-        priceChartItems.projectId,
-        priceChartItems.brandId,
-        priceChartItems.metricKey,
-      ],
-      set: {
+  return db.transaction(async (tx) => {
+    const lockKey = `price_chart_metric:${projectId}:${metricKey}`;
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`);
+
+    // Inspect ALL rows in this project matching the canonical key or any legacy alias spelling.
+    const projectAliasRows = await tx
+      .select()
+      .from(priceChartItems)
+      .where(
+        and(
+          eq(priceChartItems.projectId, projectId),
+          sql`trim(both '_' from ${priceChartItems.metricKey}) = ${metricKey}`,
+        ),
+      );
+
+    // Reject if ANY brand in this project has multiple alias spellings (e.g. both K and K_)
+    // so we never silently overwrite another cell's value, notes, or source URL.
+    const countsByBrand = new Map<string, number>();
+    for (const r of projectAliasRows) {
+      countsByBrand.set(r.brandId, (countsByBrand.get(r.brandId) ?? 0) + 1);
+      if ((countsByBrand.get(r.brandId) ?? 0) > 1) {
+        throw new PriceChartMetricConflictError(metricKey, metricLabel);
+      }
+    }
+
+    // Reconcile any legacy alias rows across the entire project to the canonical key
+    // so sibling brands remain unified on the same canonical metric row.
+    const hasLegacyProjectAlias = projectAliasRows.some(
+      (r) => r.metricKey !== metricKey,
+    );
+    if (hasLegacyProjectAlias) {
+      await tx
+        .update(priceChartItems)
+        .set({ metricKey })
+        .where(
+          and(
+            eq(priceChartItems.projectId, projectId),
+            sql`trim(both '_' from ${priceChartItems.metricKey}) = ${metricKey}`,
+            sql`${priceChartItems.metricKey} <> ${metricKey}`,
+          ),
+        );
+    }
+
+    const id = crypto.randomUUID();
+    const [row] = await tx
+      .insert(priceChartItems)
+      .values({
+        id,
+        projectId,
+        brandId: input.brandId,
+        metricKey,
         metricLabel,
         valueText,
         notes,
         sourceUrl,
         updatedAt: now,
-      },
-    })
-    .returning();
+      })
+      .onConflictDoUpdate({
+        target: [
+          priceChartItems.projectId,
+          priceChartItems.brandId,
+          priceChartItems.metricKey,
+        ],
+        set: {
+          metricLabel,
+          valueText,
+          notes,
+          sourceUrl,
+          updatedAt: now,
+        },
+      })
+      .returning();
 
-  if (!row) return null;
+    if (!row) return null;
 
-  return {
-    id: row.id,
-    projectId: row.projectId,
-    brandId: row.brandId,
-    metricKey: row.metricKey,
-    metricLabel: row.metricLabel,
-    valueText: row.valueText,
-    notes: row.notes,
-    sourceUrl: row.sourceUrl ?? null,
-    updatedAt: formatIso(row.updatedAt),
-  };
+    return {
+      id: row.id,
+      projectId: row.projectId,
+      brandId: row.brandId,
+      metricKey: row.metricKey,
+      metricLabel: row.metricLabel,
+      valueText: row.valueText,
+      notes: row.notes,
+      sourceUrl: row.sourceUrl ?? null,
+      updatedAt: formatIso(row.updatedAt),
+    };
+  });
+}
+
+/**
+ * Atomic create-only custom metric row operation.
+ * Serializes concurrent creators on `(projectId, canonicalMetricKey)` via a
+ * transaction-scoped advisory lock and rejects with `PriceChartMetricConflictError`
+ * if ANY brand in the project already has a row for that canonical metric key,
+ * preventing overwrites of existing cell values, notes, or source URLs.
+ */
+export async function createPriceChartMetricRow(
+  db: AppDb,
+  workspaceId: string,
+  projectId: string,
+  input: {
+    brandId?: string;
+    metricKey?: string;
+    metricLabel: string;
+  },
+): Promise<PriceChartItemRecord | null> {
+  const wsId = assertWorkspaceId(workspaceId);
+  const metricLabel = String(input.metricLabel || "")
+    .trim()
+    .slice(0, 120);
+  if (!metricLabel) {
+    throw new Error("Metric label is required.");
+  }
+  const metricKey = normalizeMetricKey(input.metricKey || metricLabel);
+
+  return db.transaction(async (tx) => {
+    const project = await getScopedProject(tx, wsId, projectId);
+    if (!project) {
+      return null;
+    }
+
+    let targetBrandId: string | null = null;
+    if (input.brandId) {
+      const scopedBrand = await getScopedBrand(
+        tx,
+        wsId,
+        projectId,
+        input.brandId,
+      );
+      if (!scopedBrand) {
+        return null;
+      }
+      targetBrandId = scopedBrand.brand.id;
+    } else {
+      const [firstBrand] = await tx
+        .select({ id: projectBrands.id })
+        .from(projectBrands)
+        .where(eq(projectBrands.projectId, projectId))
+        .orderBy(asc(projectBrands.position), asc(projectBrands.name))
+        .limit(1);
+      if (!firstBrand) {
+        return null;
+      }
+      targetBrandId = firstBrand.id;
+    }
+
+    // Serialize concurrent creates/upserts for the same canonical project metric key.
+    const lockKey = `price_chart_metric:${projectId}:${metricKey}`;
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`);
+
+    // Check canonical key AND any legacy alias spelling (e.g. 63 'a's + '_') across all brands.
+    const [existing] = await tx
+      .select({ id: priceChartItems.id })
+      .from(priceChartItems)
+      .where(
+        and(
+          eq(priceChartItems.projectId, projectId),
+          sql`trim(both '_' from ${priceChartItems.metricKey}) = ${metricKey}`,
+        ),
+      )
+      .limit(1);
+
+    if (existing) {
+      throw new PriceChartMetricConflictError(metricKey, metricLabel);
+    }
+
+    const now = new Date();
+    const [created] = await tx
+      .insert(priceChartItems)
+      .values({
+        id: crypto.randomUUID(),
+        projectId,
+        brandId: targetBrandId,
+        metricKey,
+        metricLabel,
+        valueText: "",
+        notes: "",
+        sourceUrl: null,
+        updatedAt: now,
+      })
+      .onConflictDoNothing()
+      .returning();
+
+    if (!created) {
+      throw new PriceChartMetricConflictError(metricKey, metricLabel);
+    }
+
+    return {
+      id: created.id,
+      projectId: created.projectId,
+      brandId: created.brandId,
+      metricKey: created.metricKey,
+      metricLabel: created.metricLabel,
+      valueText: created.valueText,
+      notes: created.notes,
+      sourceUrl: created.sourceUrl ?? null,
+      updatedAt: formatIso(created.updatedAt),
+    };
+  });
 }
 
 export async function seedBankingPriceChartRows(
@@ -708,12 +876,20 @@ export async function deletePriceChartItem(
     return res.length > 0;
   }
   if (opts.metricKey) {
+    let canonicalKey: string | null = null;
+    try {
+      canonicalKey = normalizeMetricKey(opts.metricKey);
+    } catch {
+      canonicalKey = null;
+    }
     const res = await db
       .delete(priceChartItems)
       .where(
         and(
           eq(priceChartItems.projectId, projectId),
-          eq(priceChartItems.metricKey, opts.metricKey),
+          canonicalKey
+            ? sql`(${priceChartItems.metricKey} = ${opts.metricKey} OR trim(both '_' from ${priceChartItems.metricKey}) = ${canonicalKey})`
+            : eq(priceChartItems.metricKey, opts.metricKey),
         ),
       )
       .returning({ id: priceChartItems.id });
