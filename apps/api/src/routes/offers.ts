@@ -71,6 +71,7 @@ const createMetricRowSchema = z.object({
   brandId: z.string().min(1).max(64).optional(),
   metricKey: z.string().max(80).optional(),
   metricLabel: z.string().min(1).max(120),
+  valueText: z.string().max(240).optional(),
 });
 
 const batchPriceChartSchema = z.object({
