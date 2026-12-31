@@ -17,6 +17,7 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: resolveManualChunk,
+        onlyExplicitManualChunks: true,
       },
     },
   },

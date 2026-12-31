@@ -15,6 +15,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { clearAllPersistedTregRuns } from "../components/workspace/treg-session-store";
 import {
   ApiError,
   apiFetchJson,
@@ -247,6 +248,8 @@ export function AuthProvider({
       }
       await queryClient.cancelQueries();
       queryClient.clear();
+      // P1-Sec.1: Always purge module-level Treg handoff stores & bump epoch on any identity/workspace transition
+      clearAllPersistedTregRuns();
       committedIdentityRef.current = {
         userId: nextUserId,
         workspaceId: nextWorkspaceId,
@@ -612,7 +615,9 @@ export function AuthProvider({
     logoutEpochRef.current += 1;
     requestSeqRef.current += 1;
 
-    // CRITICAL (§8): Cancel in-flight queries & clear local state immediately.
+    // CRITICAL (§8, P1-Sec.1): Cancel in-flight queries, purge module-level Treg handoff
+    // stores & advance Treg session epoch immediately — even if BenchmarkWorkspace unmounted!
+    clearAllPersistedTregRuns();
     await queryClient.cancelQueries();
     queryClient.clear();
     committedIdentityRef.current = { userId: null, workspaceId: null };
@@ -648,6 +653,7 @@ export function AuthProvider({
             : "Could not reach the server to revoke your session cookie.";
       }
     } finally {
+      clearAllPersistedTregRuns();
       await queryClient.cancelQueries();
       queryClient.clear();
       committedIdentityRef.current = { userId: null, workspaceId: null };

@@ -47,6 +47,17 @@ import {
   NotraSpinner,
   NotraStatusBadge,
 } from "../notra/primitives";
+import {
+  buildTregSessionScopeKey,
+  clearAllPersistedTregRuns,
+  getTregSessionEpoch,
+  inFlightTregExecutesByScope,
+  notifyTregExecuteScope,
+  persistedTregRunsByScope,
+  subscribeTregExecuteScope,
+} from "./treg-session-store";
+
+export { clearAllPersistedTregRuns };
 
 export interface TregImportBannerSummary {
   tone: "success" | "partial" | "error";
@@ -398,67 +409,8 @@ function resolveConcreteWorkspaceId(
   return getActiveWorkspaceId()?.trim() || null;
 }
 
-/**
- * P0.4 + Round 2 P0.1: Scoped persistence of queued/unresolved Treg runs AND
- * in-flight `POST /execute` dispatches keyed by `${workspaceId}::${projectId}`
- * so closing/escaping mid-execute or clicking "Run in Background" NEVER loses
- * the paid run handoff!
- */
-interface PersistedTregRunRecord {
-  runId: string;
-  workspaceId: string;
-  projectId: string;
-  initialResult: PaidRunExecutionResult;
-  approvedBrandIds: string[] | null;
-  terminalResult: PaidRunExecutionResult | null;
-}
-
-interface InFlightTregExecuteRecord {
-  workspaceId: string;
-  projectId: string;
-  approvedBrandIds: string[];
-  promise: Promise<void>;
-}
-
-const persistedTregRunsByScope = new Map<string, PersistedTregRunRecord>();
-const inFlightTregExecutesByScope = new Map<
-  string,
-  InFlightTregExecuteRecord
->();
-const tregExecuteScopeListeners = new Map<string, Set<() => void>>();
-
-function subscribeTregExecuteScope(
-  scopeKey: string,
-  listener: () => void,
-): () => void {
-  let set = tregExecuteScopeListeners.get(scopeKey);
-  if (!set) {
-    set = new Set();
-    tregExecuteScopeListeners.set(scopeKey, set);
-  }
-  set.add(listener);
-  return () => {
-    const existing = tregExecuteScopeListeners.get(scopeKey);
-    if (!existing) return;
-    existing.delete(listener);
-    if (existing.size === 0) {
-      tregExecuteScopeListeners.delete(scopeKey);
-    }
-  };
-}
-
-function notifyTregExecuteScope(scopeKey: string): void {
-  const listeners = tregExecuteScopeListeners.get(scopeKey);
-  if (!listeners) return;
-  for (const fn of [...listeners]) {
-    fn();
-  }
-}
-
 export function resetPersistedTregRunsForTest(): void {
-  persistedTregRunsByScope.clear();
-  inFlightTregExecutesByScope.clear();
-  tregExecuteScopeListeners.clear();
+  clearAllPersistedTregRuns();
 }
 
 function computeProgressPercent(
@@ -603,6 +555,10 @@ export interface TregEnrichDialogProps {
   onRunCleared?: (runId: string) => void;
   /** Default-deny: must be explicitly `true` (owner) to quote, execute, or reconcile paid Treg calls. */
   isOwner?: boolean;
+  /** Optional authenticated user ID binding client handoff records to the active owner session (P1-Sec.2). */
+  userId?: string | null;
+  /** Optional monotonic auth session generation binding client handoff records to session lifetime (P1-Sec.2). */
+  sessionGeneration?: number | null;
   vaultReady: boolean;
   tregConfigured: boolean;
   devMode?: boolean;
@@ -624,6 +580,8 @@ export function TregEnrichDialog({
   onRunQueued,
   onRunCleared,
   isOwner = false,
+  userId,
+  sessionGeneration,
   vaultReady,
   tregConfigured,
   devMode = false,
@@ -633,8 +591,17 @@ export function TregEnrichDialog({
 }: TregEnrichDialogProps) {
   const queryClient = React.useContext(QueryClientContext);
   const resolvedWorkspaceId = resolveConcreteWorkspaceId(workspaceId);
+  const hasExplicitIdentity =
+    userId !== undefined || sessionGeneration !== undefined;
+  const sessionIdentityKey = hasExplicitIdentity
+    ? `${userId?.trim() || "__anon__"}::${typeof sessionGeneration === "number" && Number.isSafeInteger(sessionGeneration) ? sessionGeneration : 0}`
+    : "__default__";
   const runScopeKey = resolvedWorkspaceId
-    ? `${resolvedWorkspaceId}::${projectId}`
+    ? buildTregSessionScopeKey(
+        sessionIdentityKey,
+        resolvedWorkspaceId,
+        projectId,
+      )
     : null;
 
   const pinnedBrands = React.useMemo(
@@ -807,7 +774,11 @@ export function TregEnrichDialog({
         hasUncertain: stillUncertain,
       };
 
-      const targetScopeKey = `${targetWorkspaceId}::${targetProjectId}`;
+      const targetScopeKey = buildTregSessionScopeKey(
+        sessionIdentityKey,
+        targetWorkspaceId,
+        targetProjectId,
+      );
       if (stillUncertain) {
         // Keep unresolved uncertain outcomes resumable on reopen (P0.4).
         persistedTregRunsByScope.set(targetScopeKey, {
@@ -820,11 +791,16 @@ export function TregEnrichDialog({
         });
       } else {
         persistedTregRunsByScope.delete(targetScopeKey);
+        if (isMountedRef.current && requestGenRef.current === capturedGen) {
+          execResultRef.current = finalResult;
+        }
+        onRunClearedRef.current?.(finalResult.runId);
       }
 
       if (!isMountedRef.current || requestGenRef.current !== capturedGen) {
         return;
       }
+      execResultRef.current = finalResult;
       setActiveRun(null);
       setExecResult(finalResult);
       setReconcileDraft((prev) =>
@@ -840,7 +816,7 @@ export function TregEnrichDialog({
         await onCompletedRef.current?.();
       }
     },
-    [rejectMismatchedResumedRun],
+    [rejectMismatchedResumedRun, sessionIdentityKey],
   );
 
   /**
@@ -1080,7 +1056,11 @@ export function TregEnrichDialog({
 
         if (mode === "revalidate_terminal") {
           // Round 2 P0.2: Replace stale persisted uncertain result with authoritative server state!
-          const nextScopeKey = `${targetWorkspaceId}::${projectId}`;
+          const nextScopeKey = buildTregSessionScopeKey(
+            sessionIdentityKey,
+            targetWorkspaceId,
+            projectId,
+          );
           const nextStillUncertain = hasAnyUncertainOutcome(
             winningDetail.result,
           );
@@ -1095,6 +1075,7 @@ export function TregEnrichDialog({
           ) {
             return;
           }
+          execResultRef.current = winningDetail.result;
           setExecResult(winningDetail.result);
           setReconcileDraft((prev) =>
             isDraftStillReconcilable(prev, winningDetail.result) ? prev : null,
@@ -1168,6 +1149,7 @@ export function TregEnrichDialog({
       projectId,
       queryClient,
       rejectMismatchedResumedRun,
+      sessionIdentityKey,
     ],
   );
 
@@ -1334,10 +1316,56 @@ export function TregEnrichDialog({
     };
   }, []);
 
-  // Re-initialize view ONLY on concrete open/scope/defaultBrand/externalActiveRunId transitions (Round 4 P0.3).
+  const prevInitRef = React.useRef<{
+    open: boolean;
+    runScopeKey: string | null;
+    isOwner: boolean;
+    defaultBrandId: string | null | undefined;
+    externalActiveRunId: string;
+  } | null>(null);
+
+  // Re-initialize view ONLY on concrete open/scope/defaultBrand/externalActiveRunId transitions.
+  // P0.7: When the dialog is ALREADY open in the same scope and parent clears `activeRunId`
+  // (e.g. after `revalidate_terminal` or `409` reconciliation resolved an uncertain run and
+  // invoked `onRunCleared`), preserve the displayed `execResult` & `reconcileNotice` until dismissal!
   React.useEffect(() => {
+    const prev = prevInitRef.current;
+    prevInitRef.current = {
+      open,
+      runScopeKey,
+      isOwner,
+      defaultBrandId,
+      externalActiveRunId: normalizedExternalActiveRunId,
+    };
+
+    // P0.7 / Round 2 P0.4: When the dialog is ALREADY open in the same scope and
+    // is currently displaying the resolved outcome for `prev.externalActiveRunId`,
+    // preserve that displayed outcome (and any 409 reconcile notice) until dismissal —
+    // even if parent cleared `activeRunId` to `""` OR rotated to a second uncertain run ID!
+    if (
+      prev?.open &&
+      open &&
+      prev.runScopeKey === runScopeKey &&
+      prev.isOwner === isOwner &&
+      prev.defaultBrandId === defaultBrandId &&
+      prev.externalActiveRunId !== normalizedExternalActiveRunId &&
+      prev.externalActiveRunId !== "" &&
+      (execResultRef.current?.runId === prev.externalActiveRunId ||
+        (normalizedExternalActiveRunId === "" &&
+          activeRunRef.current?.runId === prev.externalActiveRunId))
+    ) {
+      return;
+    }
+
     resetLocalViewState(open);
-  }, [open, resetLocalViewState]);
+  }, [
+    open,
+    runScopeKey,
+    isOwner,
+    defaultBrandId,
+    normalizedExternalActiveRunId,
+    resetLocalViewState,
+  ]);
 
   // Round 4 P0.3: Value-based sync of `activeRunApprovedBrandIds` without resetting
   // requests, reconciliation drafts, or completion guards!
@@ -1689,11 +1717,16 @@ export function TregEnrichDialog({
     if (!isOwner || !resolvedWorkspaceId || !quote || inFlightRef.current) {
       return;
     }
-    const targetScopeKey = `${resolvedWorkspaceId}::${projectId}`;
+    const targetScopeKey = buildTregSessionScopeKey(
+      sessionIdentityKey,
+      resolvedWorkspaceId,
+      projectId,
+    );
     if (inFlightTregExecutesByScope.has(targetScopeKey)) {
       return;
     }
 
+    const capturedSessionEpoch = getTregSessionEpoch();
     const capturedGen = requestGenRef.current + 1;
     requestGenRef.current = capturedGen;
     const capturedWorkspaceId = resolvedWorkspaceId;
@@ -1740,6 +1773,12 @@ export function TregEnrichDialog({
           fetch: customFetch,
         },
       );
+
+      // P1-Sec.2: If the authenticated session was cleared/swapped while POST /execute
+      // was in flight, never repopulate client handoff maps or fire callbacks into the new session!
+      if (getTregSessionEpoch() !== capturedSessionEpoch) {
+        return;
+      }
 
       const result = data.result;
       const expectedIdentity: ExpectedRunIdentity = {
@@ -1905,7 +1944,11 @@ export function TregEnrichDialog({
     const capturedWorkspaceId = resolvedWorkspaceId;
     const capturedProjectId = projectId;
     const capturedRunId = latestExecResult.runId;
-    const targetScopeKey = `${capturedWorkspaceId}::${capturedProjectId}`;
+    const targetScopeKey = buildTregSessionScopeKey(
+      sessionIdentityKey,
+      capturedWorkspaceId,
+      capturedProjectId,
+    );
     const expectedIdentity: ExpectedRunIdentity = {
       workspaceId: capturedWorkspaceId,
       projectId: capturedProjectId,
@@ -2112,6 +2155,7 @@ export function TregEnrichDialog({
       }
 
       const nextStillUncertain = hasAnyUncertainOutcome(nextExecResult);
+      execResultRef.current = nextExecResult;
       setExecResult(nextExecResult);
       appliedRunRevisionRef.current = {
         runId: nextExecResult.runId,
@@ -2134,6 +2178,7 @@ export function TregEnrichDialog({
         });
       } else {
         persistedTregRunsByScope.delete(targetScopeKey);
+        onRunClearedRef.current?.(nextExecResult.runId);
       }
 
       setReconcileNotice((prev) => {
@@ -2196,6 +2241,7 @@ export function TregEnrichDialog({
             const freshStillUncertain = hasAnyUncertainOutcome(
               winningFresh.result,
             );
+            execResultRef.current = winningFresh.result;
             setExecResult(winningFresh.result);
             appliedRunRevisionRef.current = {
               runId: winningFresh.result.runId,

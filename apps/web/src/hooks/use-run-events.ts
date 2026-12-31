@@ -45,6 +45,8 @@ export interface UseRunEventsResult {
   connectionState: RunEventsConnectionState;
   lastRevision: number | null;
   lastError: string | null;
+  /** True when the stream failed permanently (e.g. non-retryable 4xx such as 404/403) and stopped reconnecting. */
+  isPermanentError: boolean;
 }
 
 interface ParsedSseFrame {
@@ -380,6 +382,7 @@ export function useRunEvents(options: UseRunEventsOptions): UseRunEventsResult {
     useState<RunEventsConnectionState>("idle");
   const [lastRevision, setLastRevision] = useState<number | null>(null);
   const [lastError, setLastError] = useState<string | null>(null);
+  const [isPermanentError, setIsPermanentError] = useState<boolean>(false);
 
   useEffect(() => {
     const cleanWorkspaceId = workspaceId?.trim() ?? "";
@@ -389,6 +392,7 @@ export function useRunEvents(options: UseRunEventsOptions): UseRunEventsResult {
       setConnectionState("idle");
       setLastRevision(null);
       setLastError(null);
+      setIsPermanentError(false);
       return;
     }
 
@@ -408,6 +412,7 @@ export function useRunEvents(options: UseRunEventsOptions): UseRunEventsResult {
     setConnectionState("connecting");
     setLastRevision(null);
     setLastError(null);
+    setIsPermanentError(false);
 
     const url = `/api/runs/${encodeURIComponent(cleanRunId)}/events`;
     const runDetailKey = queryKeys.runs.detail(cleanWorkspaceId, cleanRunId);
@@ -817,6 +822,7 @@ export function useRunEvents(options: UseRunEventsOptions): UseRunEventsResult {
         // Non-retryable client/auth/selection/not-found errors fail closed.
         if (res.status >= 400 && res.status < 500 && res.status !== 429) {
           closeStreamOnly();
+          setIsPermanentError(true);
           setConnectionState("error");
           setLastError(message);
           return;
@@ -922,5 +928,6 @@ export function useRunEvents(options: UseRunEventsOptions): UseRunEventsResult {
     connectionState,
     lastRevision,
     lastError,
+    isPermanentError,
   };
 }
