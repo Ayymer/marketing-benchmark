@@ -7,6 +7,10 @@ node_modules
 # Local databases, media, keys, and environment secrets
 data
 data/
+apps/api/data
+apps/api/data/
+**/data
+**/data/
 *.db
 *.db-*
 *.sqlite
@@ -16,9 +20,7 @@ data/
 .env
 .env.*
 
-# Legacy Next.js artifacts & build/test outputs
-.next
-.next/
+# Build & test outputs
 apps/*/dist
 packages/*/dist
 coverage
@@ -29,10 +31,6 @@ playwright-report
 playwright-report/
 spike
 spike/
-tests
-tests/
-src
-src/
 mcp
 mcp/
 docs

@@ -48,22 +48,16 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Biome check (@perca/*)
-        run: pnpm biome check
-
-      - name: Typecheck (legacy Next.js)
-        run: pnpm typecheck
+      - name: Lint (Biome)
+        run: pnpm lint
 
       - name: Typecheck (@perca/* workspace)
-        run: pnpm v2:typecheck
+        run: pnpm typecheck
 
       - name: Build (@perca/core, @perca/api, @perca/web)
-        run: pnpm v2:build
+        run: pnpm build
 
-      - name: Legacy test suite (17 suites / 131 tests)
-        run: pnpm test
-
-      - name: Workspace & Postgres 16 M1a test suite
+      - name: Test suite (@perca/core, @perca/api, @perca/web)
         env:
           DATABASE_URL: postgres://perca:perca_test_password@127.0.0.1:5432/perca_test
-        run: pnpm v2:test
+        run: pnpm test

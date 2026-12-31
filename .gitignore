@@ -3,15 +3,13 @@ node_modules/
 /.pnp
 .pnp.*
 
-# Next.js
-/.next/
-/out/
-
 # Workspace builds
 **/dist/
 
 # Local data, backups & secrets (never commit DB, dumps, archives, or vault keys)
 /data/
+/apps/api/data/
+**/data/
 /archives/
 /v2-storage/
 *.db
@@ -32,4 +30,3 @@ node_modules/
 npm-debug.log*
 .DS_Store
 *.tsbuildinfo
-next-env.d.ts
