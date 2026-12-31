@@ -1,0 +1,39 @@
+# Dependencies & VCS
+node_modules
+**/node_modules
+.git
+.gitignore
+
+# Local databases, media, keys, and environment secrets
+data
+data/
+apps/api/data
+apps/api/data/
+**/data
+**/data/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.key
+*.pem
+.env
+.env.*
+
+# Build & test outputs
+apps/*/dist
+packages/*/dist
+coverage
+coverage/
+test-results
+test-results/
+playwright-report
+playwright-report/
+spike
+spike/
+mcp
+mcp/
+docs
+docs/
+*.log
+.DS_Store

@@ -193,6 +193,14 @@ function isLoopbackHost(hostname) {
   );
 }
 
+export function resolveApiKey(options = {}) {
+  if (options.apiKey !== undefined) {
+    return typeof options.apiKey === "string" ? options.apiKey.trim() : "";
+  }
+  const env = options.env ?? process.env;
+  return (env.PERCA_API_KEY?.trim() || env.BENCHMARK_API_KEY?.trim() || "");
+}
+
 export function normalizeApiBaseUrl(rawUrl, options = {}) {
   const candidate = String(rawUrl || DEFAULT_API_URL).trim() || DEFAULT_API_URL;
   let parsed;
@@ -203,7 +211,7 @@ export function normalizeApiBaseUrl(rawUrl, options = {}) {
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error(
-      `BENCHMARK_API_URL must use http:// or https:// (got ${parsed.protocol})`
+      `BENCHMARK_API_URL must use http:// or https:// (got ${parsed.protocol})`,
     );
   }
   if (parsed.username || parsed.password) {
@@ -211,16 +219,23 @@ export function normalizeApiBaseUrl(rawUrl, options = {}) {
   }
   if (parsed.search || parsed.hash) {
     throw new Error(
-      "BENCHMARK_API_URL must not contain query strings or URL fragments."
+      "BENCHMARK_API_URL must not contain query strings or URL fragments.",
+    );
+  }
+  const isLoopback = isLoopbackHost(parsed.hostname);
+  const apiKey = resolveApiKey(options);
+  if (!isLoopback && apiKey && parsed.protocol !== "https:") {
+    throw new Error(
+      `Refusing to send API key over plaintext ${parsed.protocol}// to non-loopback host "${parsed.hostname}". Use https:// when PERCA_API_KEY or BENCHMARK_API_KEY is configured for a remote origin.`,
     );
   }
   const allowRemote =
     options.allowRemote !== undefined
       ? Boolean(options.allowRemote)
       : process.env.BENCHMARK_ALLOW_REMOTE === "1";
-  if (!allowRemote && !isLoopbackHost(parsed.hostname)) {
+  if (!allowRemote && !isLoopback) {
     throw new Error(
-      `BENCHMARK_API_URL host "${parsed.hostname}" is not a loopback address. Set BENCHMARK_ALLOW_REMOTE=1 to explicitly allow remote origins.`
+      `BENCHMARK_API_URL host "${parsed.hostname}" is not a loopback address. Set BENCHMARK_ALLOW_REMOTE=1 to explicitly allow remote origins.`,
     );
   }
   return parsed.href.replace(/\/+$/, "");
@@ -256,6 +271,7 @@ async function callBenchmarkApi(apiBaseUrl, fetchImpl, routePath, options = {}) 
   const controller = new AbortController();
   const timeoutMs = options.timeoutMs ?? 30_000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const apiKey = typeof options.apiKey === "string" ? options.apiKey.trim() : "";
 
   try {
     const res = await fetchImpl(`${apiBaseUrl}${routePath}`, {
@@ -266,9 +282,13 @@ async function callBenchmarkApi(apiBaseUrl, fetchImpl, routePath, options = {}) 
         ...(options.body !== undefined
           ? { "content-type": "application/json" }
           : {}),
-        "x-benchmark-actor": "agent",
+        ...(apiKey
+          ? { authorization: `Bearer ${apiKey}` }
+          : { "x-benchmark-actor": "agent" }),
       },
-      ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+      ...(options.body !== undefined
+        ? { body: JSON.stringify(options.body) }
+        : {}),
       signal: controller.signal,
     });
 
@@ -312,9 +332,10 @@ async function callBenchmarkApi(apiBaseUrl, fetchImpl, routePath, options = {}) 
 }
 
 export function createMcpHandler(options = {}) {
+  const apiKey = resolveApiKey(options);
   const apiBaseUrl = normalizeApiBaseUrl(
     options.apiUrl ?? process.env.BENCHMARK_API_URL ?? DEFAULT_API_URL,
-    { allowRemote: options.allowRemote }
+    { allowRemote: options.allowRemote, apiKey },
   );
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
 
@@ -325,7 +346,9 @@ export function createMcpHandler(options = {}) {
         : {};
 
     if (name === "list_projects") {
-      return callBenchmarkApi(apiBaseUrl, fetchImpl, "/api/agent/projects");
+      return callBenchmarkApi(apiBaseUrl, fetchImpl, "/api/agent/projects", {
+        apiKey,
+      });
     }
 
     if (name === "get_brand_context") {
@@ -334,7 +357,8 @@ export function createMcpHandler(options = {}) {
       return callBenchmarkApi(
         apiBaseUrl,
         fetchImpl,
-        `/api/agent/projects/${encodeURIComponent(projectId)}/brands/${encodeURIComponent(brandId)}/context`
+        `/api/agent/projects/${encodeURIComponent(projectId)}/brands/${encodeURIComponent(brandId)}/context`,
+        { apiKey },
       );
     }
 
@@ -345,14 +369,12 @@ export function createMcpHandler(options = {}) {
 
       if (library !== "external_comms" && library !== "security_incidents") {
         const err = new Error(
-          'Argument "library" must be "external_comms" or "security_incidents".'
+          'Argument "library" must be "external_comms" or "security_incidents".',
         );
         err.jsonRpcCode = -32602;
         throw err;
       }
 
-      const segment =
-        library === "external_comms" ? "external-comms" : "security-incidents";
       const params = new URLSearchParams();
       if (typeof args.status === "string" && args.status.trim()) {
         params.set("status", args.status.trim());
@@ -375,8 +397,8 @@ export function createMcpHandler(options = {}) {
         params.set("severity", args.severity.trim());
       }
       const query = params.toString();
-      const routePath = `/api/projects/${encodeURIComponent(projectId)}/brands/${encodeURIComponent(brandId)}/${segment}${query ? `?${query}` : ""}`;
-      return callBenchmarkApi(apiBaseUrl, fetchImpl, routePath);
+      const routePath = `/api/agent/projects/${encodeURIComponent(projectId)}/brands/${encodeURIComponent(brandId)}/libraries/${encodeURIComponent(library)}${query ? `?${query}` : ""}`;
+      return callBenchmarkApi(apiBaseUrl, fetchImpl, routePath, { apiKey });
     }
 
     if (name === "submit_cited_draft") {
@@ -435,7 +457,7 @@ export function createMcpHandler(options = {}) {
         apiBaseUrl,
         fetchImpl,
         `/api/agent/projects/${encodeURIComponent(projectId)}/brands/${encodeURIComponent(brandId)}/drafts`,
-        { method: "POST", body }
+        { method: "POST", body, apiKey },
       );
     }
 

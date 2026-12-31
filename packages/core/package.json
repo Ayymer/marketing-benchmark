@@ -1,0 +1,85 @@
+{
+  "name": "@perca/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./db": {
+      "types": "./dist/db/index.d.ts",
+      "import": "./dist/db/index.js"
+    },
+    "./db/schema": {
+      "types": "./dist/db/schema/index.d.ts",
+      "import": "./dist/db/schema/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing/pg-harness.d.ts",
+      "import": "./dist/testing/pg-harness.js"
+    },
+    "./shared": {
+      "types": "./dist/shared/index.d.ts",
+      "import": "./dist/shared/index.js"
+    },
+    "./vault": {
+      "types": "./dist/vault/index.d.ts",
+      "import": "./dist/vault/index.js"
+    },
+    "./net": {
+      "types": "./dist/net/index.d.ts",
+      "import": "./dist/net/index.js"
+    },
+    "./storage": {
+      "types": "./dist/storage/index.d.ts",
+      "import": "./dist/storage/index.js"
+    },
+    "./media": {
+      "types": "./dist/media/index.d.ts",
+      "import": "./dist/media/index.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp/index.d.ts",
+      "import": "./dist/mcp/index.js"
+    },
+    "./paid": {
+      "types": "./dist/paid/index.d.ts",
+      "import": "./dist/paid/index.js"
+    },
+    "./collectors": {
+      "types": "./dist/collectors/index.d.ts",
+      "import": "./dist/collectors/index.js"
+    },
+    "./migration": {
+      "types": "./dist/migration/index.d.ts",
+      "import": "./dist/migration/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "db:generate": "drizzle-kit generate --config ./drizzle.config.ts",
+    "migrate:sqlite": "node ./dist/migration/cli.js"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1199.0",
+    "better-sqlite3": "^11.9.1",
+    "cheerio": "^1.0.0",
+    "drizzle-orm": "^0.43.1",
+    "pg": "^8.14.1",
+    "pg-boss": "10.4.2",
+    "zod": "^3.24.4"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^22.15.18",
+    "@types/pg": "^8.11.11",
+    "drizzle-kit": "^0.31.11",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.3"
+  }
+}

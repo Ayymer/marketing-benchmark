@@ -1,24 +1,32 @@
 # Dependencies
-/node_modules
+node_modules/
 /.pnp
 .pnp.*
 
-# Next.js
-/.next/
-/out/
+# Workspace builds
+**/dist/
 
-# Local data & secrets (never commit DB or vault keys)
+# Local data, backups & secrets (never commit DB, dumps, archives, or vault keys)
 /data/
+/apps/api/data/
+**/data/
+/archives/
+/v2-storage/
 *.db
 *.db-wal
 *.db-shm
+*.sqlite
+*.sqlite-*
+*.dump
 *.key
 .env
 .env.local
 .env*.local
+.env.docker
+.env.docker.*
+!.env.docker.example
 
 # Logs & misc
 npm-debug.log*
 .DS_Store
 *.tsbuildinfo
-next-env.d.ts

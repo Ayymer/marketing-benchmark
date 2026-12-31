@@ -1,0 +1,193 @@
+# Portable production Docker Compose stack for Perca v2.
+# Tailored for €0 local MacBook OrbStack and portable with zero code changes to
+# any Linux VPS (OVH / Infomaniak / Hetzner / Scaleway) behind Caddy/Nginx.
+#
+# Quick start:
+#   umask 077 && cp .env.docker.example .env.docker   # generate strong random secrets
+#   docker build -t perca:local .
+#   docker compose -f docker-compose.prod.yml --env-file .env.docker up -d
+#
+# Explicit one-shot initial owner bootstrap (never auto-run on redeploys):
+#   docker compose -f docker-compose.prod.yml --env-file .env.docker --profile bootstrap run --rm seed-owner
+#
+# Vault KEK key-separation rule (P0.2):
+#   Provide EITHER `PERCA_VAULT_KEY` (env) OR `PERCA_VAULT_KEY_FILE` (0600 file
+#   owned by UID 1000:1000 and mounted read-only strictly OUTSIDE DATA_DIR
+#   `/var/lib/perca`, `perca_pg_data`, and `perca_media`).
+#   Using Compose passthrough list entries (`- PERCA_VAULT_KEY` / `- PERCA_VAULT_KEY_FILE`)
+#   omits unset variables completely so file-only mode never triggers an empty
+#   `PERCA_VAULT_KEY=""` error.
+#
+#   Example host file mount for file-only mode (uncomment under both `api` and `worker` volumes):
+#     # Host prep: sudo install -o 1000 -g 1000 -m 0600 /etc/perca/vault.key /etc/perca/vault.key
+#     # - /etc/perca/vault.key:/run/secrets/perca_vault.key:ro
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${PERCA_PG_USER:-perca}
+      POSTGRES_PASSWORD: ${PERCA_PG_PASSWORD:?Set PERCA_PG_PASSWORD in .env.docker}
+      POSTGRES_DB: ${PERCA_PG_DB:-perca}
+    volumes:
+      - perca_pg_data:/var/lib/postgresql/data
+      - ./docker/postgres/init-prod:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${PERCA_PG_USER:-perca} -d ${PERCA_PG_DB:-perca}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+
+  migrate:
+    image: ${PERCA_IMAGE:-perca:local}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      - NODE_ENV=production
+      - DATABASE_URL
+      - PERCA_PG_HOST=postgres
+      - PERCA_PG_PORT=5432
+      - PERCA_PG_USER=${PERCA_PG_USER:-perca}
+      - PERCA_PG_PASSWORD=${PERCA_PG_PASSWORD:?Set PERCA_PG_PASSWORD in .env.docker}
+      - PERCA_PG_DB=${PERCA_PG_DB:-perca}
+    command: ["node", "apps/api/dist/cli/migrate.js"]
+
+  # Explicit one-shot initial owner bootstrap (opt-in via `--profile bootstrap`).
+  # Never runs automatically on deploy/restart so revoked memberships cannot be restored.
+  seed-owner:
+    image: ${PERCA_IMAGE:-perca:local}
+    profiles: ["bootstrap"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      - NODE_ENV=production
+      - DATABASE_URL
+      - PERCA_PG_HOST=postgres
+      - PERCA_PG_PORT=5432
+      - PERCA_PG_USER=${PERCA_PG_USER:-perca}
+      - PERCA_PG_PASSWORD=${PERCA_PG_PASSWORD:?Set PERCA_PG_PASSWORD in .env.docker}
+      - PERCA_PG_DB=${PERCA_PG_DB:-perca}
+      - PERCA_OWNER_EMAIL
+      - PERCA_OWNER_PASSWORD
+      - PERCA_OWNER_NAME=${PERCA_OWNER_NAME:-Perca Owner}
+      - PERCA_OWNER_WORKSPACE_ID=${PERCA_OWNER_WORKSPACE_ID:-default}
+      - PERCA_OWNER_WORKSPACE_SLUG=${PERCA_OWNER_WORKSPACE_SLUG:-default}
+      - PERCA_OWNER_WORKSPACE_NAME=${PERCA_OWNER_WORKSPACE_NAME:-Default Workspace}
+    command: ["node", "apps/api/dist/cli/seed-owner.js"]
+
+  api:
+    image: ${PERCA_IMAGE:-perca:local}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${PERCA_PORT:-3001}:3001"
+    mem_limit: 512m
+    cpus: 1.0
+    stop_grace_period: 15s
+    volumes:
+      - perca_media:/var/lib/perca/storage
+      # Optional UID-1000 read-only Vault KEK file (strictly outside /var/lib/perca):
+      # - /etc/perca/vault.key:/run/secrets/perca_vault.key:ro
+    environment:
+      - NODE_ENV=production
+      - HOST=0.0.0.0
+      - PORT=3001
+      - DATABASE_URL
+      - PERCA_PG_HOST=postgres
+      - PERCA_PG_PORT=5432
+      - PERCA_PG_USER=${PERCA_PG_USER:-perca}
+      - PERCA_PG_PASSWORD=${PERCA_PG_PASSWORD:?Set PERCA_PG_PASSWORD in .env.docker}
+      - PERCA_PG_DB=${PERCA_PG_DB:-perca}
+      - APP_URL=${APP_URL:-http://localhost:3001}
+      - BETTER_AUTH_SECRET
+      - ALLOW_PUBLIC_SIGNUP=${ALLOW_PUBLIC_SIGNUP:-false}
+      - MCP_ALLOWED_ORIGINS
+      - RUN_EVENTS_CHANNEL=${RUN_EVENTS_CHANNEL:-perca_run_events}
+      - DATA_DIR=/var/lib/perca
+      - PERCA_STORAGE_DIR=/var/lib/perca/storage
+      - PERCA_WEB_DIST_DIR=/app/apps/web/dist
+      - API_SHUTDOWN_TIMEOUT_MS=${API_SHUTDOWN_TIMEOUT_MS:-10000}
+      - PERCA_VAULT_KEY
+      - PERCA_VAULT_KEY_FILE
+      - S3_BUCKET
+      - S3_ENDPOINT
+      - S3_REGION=${S3_REGION:-auto}
+      - S3_ACCESS_KEY_ID
+      - S3_SECRET_ACCESS_KEY
+      - S3_FORCE_PATH_STYLE=${S3_FORCE_PATH_STYLE:-true}
+      - S3_KEY_PREFIX
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3001/health/ready').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+  worker:
+    image: ${PERCA_IMAGE:-perca:local}
+    command: ["node", "apps/api/dist/worker/index.js"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    mem_limit: 1024m
+    cpus: 2.0
+    stop_grace_period: 35s
+    volumes:
+      - perca_media:/var/lib/perca/storage
+      # Optional UID-1000 read-only Vault KEK file (strictly outside /var/lib/perca):
+      # - /etc/perca/vault.key:/run/secrets/perca_vault.key:ro
+    environment:
+      - NODE_ENV=production
+      - DATABASE_URL
+      - PERCA_PG_HOST=postgres
+      - PERCA_PG_PORT=5432
+      - PERCA_PG_USER=${PERCA_PG_USER:-perca}
+      - PERCA_PG_PASSWORD=${PERCA_PG_PASSWORD:?Set PERCA_PG_PASSWORD in .env.docker}
+      - PERCA_PG_DB=${PERCA_PG_DB:-perca}
+      - RUN_EVENTS_CHANNEL=${RUN_EVENTS_CHANNEL:-perca_run_events}
+      - WORKER_DB_POOL_MAX=${WORKER_DB_POOL_MAX:-8}
+      - WORKER_BOSS_POOL_MAX=${WORKER_BOSS_POOL_MAX:-6}
+      - WORKER_SHUTDOWN_TIMEOUT_MS=${WORKER_SHUTDOWN_TIMEOUT_MS:-30000}
+      - DATA_DIR=/var/lib/perca
+      - PERCA_STORAGE_DIR=/var/lib/perca/storage
+      - PERCA_VAULT_KEY
+      - PERCA_VAULT_KEY_FILE
+      - S3_BUCKET
+      - S3_ENDPOINT
+      - S3_REGION=${S3_REGION:-auto}
+      - S3_ACCESS_KEY_ID
+      - S3_SECRET_ACCESS_KEY
+      - S3_FORCE_PATH_STYLE=${S3_FORCE_PATH_STYLE:-true}
+      - S3_KEY_PREFIX
+
+volumes:
+  perca_pg_data:
+  perca_media:
