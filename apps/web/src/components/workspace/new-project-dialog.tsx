@@ -41,6 +41,8 @@ export interface NewProjectDialogProps {
   folders?: FolderSummary[];
   presets?: PresetDefinition[];
   defaultFolderId?: string | null;
+  /** Optional callback invoked synchronously when project creation is submitted (before POST). */
+  onSubmitting?: () => void;
   onCreated: (projectId: string) => Promise<void> | void;
   /** Optional fetch override for tests. */
   fetch?: typeof globalThis.fetch;
@@ -56,6 +58,7 @@ export function NewProjectDialog({
   folders = [],
   presets,
   defaultFolderId = null,
+  onSubmitting,
   onCreated,
   fetch: customFetch,
 }: NewProjectDialogProps) {
@@ -174,6 +177,7 @@ export function NewProjectDialog({
     inFlightRef.current = true;
     setSubmitting(true);
     setError(null);
+    onSubmitting?.();
 
     try {
       let payload: Record<string, unknown>;
