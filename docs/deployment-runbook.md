@@ -613,7 +613,7 @@ docker compose -f docker-compose.prod.yml --env-file .env.docker run --rm migrat
 # never mutates ./data/benchmark.db)
 REHEARSAL_SNAP="$HOME/perca-backups/cutover-staging/benchmark.rehearsal.sqlite"
 rm -f "$REHEARSAL_SNAP" "${REHEARSAL_SNAP}-wal" "${REHEARSAL_SNAP}-shm"
-node -e '
+pnpm --filter @perca/core exec node -e '
   import("better-sqlite3").then(async ({ default: Database }) => {
     const src = new Database(process.argv[1], { readonly: true, fileMustExist: true });
     try { await src.backup(process.argv[2]); } finally { src.close(); }
@@ -657,7 +657,7 @@ Verify the printed `VERIFY_TARGET_STORAGE` matches your runtime configuration, l
 ```bash
 FROZEN_SNAP="$HOME/perca-backups/cutover-staging/benchmark.frozen.sqlite"
 rm -f "$FROZEN_SNAP" "${FROZEN_SNAP}-wal" "${FROZEN_SNAP}-shm"
-node -e '
+pnpm --filter @perca/core exec node -e '
   import("better-sqlite3").then(async ({ default: Database }) => {
     const src = new Database(process.argv[1], { readonly: true, fileMustExist: true });
     try { await src.backup(process.argv[2]); } finally { src.close(); }
