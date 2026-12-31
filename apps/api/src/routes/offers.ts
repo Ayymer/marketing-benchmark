@@ -1,10 +1,12 @@
 import {
   createBrandOffer,
+  createPriceChartMetricRow,
   deleteBrandOffer,
   deletePriceChartItem,
   listBrandOffers,
   listProjectPriceChart,
   type PriceChartItemRecord,
+  PriceChartMetricConflictError,
   RevisionConflictError,
   seedBankingPriceChartRows,
   updateBrandOffer,
@@ -64,6 +66,13 @@ const seedBankingSchema = z.object({
   brandId: z.string().max(64).optional(),
 });
 
+const createMetricRowSchema = z.object({
+  action: z.literal("create_metric_row"),
+  brandId: z.string().min(1).max(64).optional(),
+  metricKey: z.string().max(80).optional(),
+  metricLabel: z.string().min(1).max(120),
+});
+
 const batchPriceChartSchema = z.object({
   items: z.array(priceChartUpsertEntrySchema).min(1).max(200),
 });
@@ -74,6 +83,7 @@ const wrappedSinglePriceChartSchema = z.object({
 
 const postPriceChartSchema = z.union([
   seedBankingSchema,
+  createMetricRowSchema,
   batchPriceChartSchema,
   wrappedSinglePriceChartSchema,
   priceChartUpsertEntrySchema,
@@ -237,6 +247,23 @@ export function createOffersRouter(deps: OffersRouteDeps) {
               return c.json({ items }, 200);
             }
 
+            if ("action" in body && body.action === "create_metric_row") {
+              const item = await createPriceChartMetricRow(
+                db,
+                principal.workspaceId,
+                id,
+                body,
+              );
+              if (!item) {
+                throw new HttpError(
+                  404,
+                  "NOT_FOUND",
+                  "Project or brand not found.",
+                );
+              }
+              return c.json({ item }, 201);
+            }
+
             if ("items" in body) {
               const savedItems = await db.transaction(async (tx) => {
                 const results: PriceChartItemRecord[] = [];
@@ -278,6 +305,11 @@ export function createOffersRouter(deps: OffersRouteDeps) {
             return c.json({ item }, 200);
           } catch (err) {
             if (err instanceof HttpError) throw err;
+            if (err instanceof PriceChartMetricConflictError) {
+              throw new HttpError(409, err.code, err.message, {
+                metricKey: err.metricKey,
+              });
+            }
             throw new HttpError(
               400,
               "INVALID_INPUT",
