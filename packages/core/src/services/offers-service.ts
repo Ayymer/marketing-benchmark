@@ -705,6 +705,7 @@ export async function createPriceChartMetricRow(
     brandId?: string;
     metricKey?: string;
     metricLabel: string;
+    valueText?: string;
   },
 ): Promise<PriceChartItemRecord | null> {
   const wsId = assertWorkspaceId(workspaceId);
@@ -714,6 +715,9 @@ export async function createPriceChartMetricRow(
   if (!metricLabel) {
     throw new Error("Metric label is required.");
   }
+  const valueText = String(input.valueText ?? "")
+    .trim()
+    .slice(0, 240);
   const metricKey = normalizeMetricKey(input.metricKey || metricLabel);
 
   return db.transaction(async (tx) => {
@@ -776,7 +780,7 @@ export async function createPriceChartMetricRow(
         brandId: targetBrandId,
         metricKey,
         metricLabel,
-        valueText: "",
+        valueText,
         notes: "",
         sourceUrl: null,
         updatedAt: now,
